@@ -47,9 +47,10 @@ const InfoGroup: React.FC<InfoGroupProps> = ({
 interface Props {
     expense: Expense;
     onCancel: () => void;
+    onEdit: () => void;
 }
 
-const ExpenseDetail: React.FC<Props> = ({ expense, onCancel }) => {
+const ExpenseDetail: React.FC<Props> = ({ expense, onCancel, onEdit }) => {
     const { user } = useAuthState();
     const currentUser = user;
 
@@ -172,9 +173,21 @@ const ExpenseDetail: React.FC<Props> = ({ expense, onCancel }) => {
                     </InfoGroup>
                 </div>
             </div>
-            <DialogFooter>
-                <Button type="button" onClick={onCancel}>
-                    Close
+            <DialogFooter className="flex-row justify-end">
+                <Button
+                    type="button"
+                    variant="outline"
+                    className="h-11 min-h-[44px] min-w-[44px] px-4"
+                    onClick={onCancel}
+                >
+                    關閉
+                </Button>
+                <Button
+                    type="button"
+                    className="h-11 min-h-[44px] min-w-[44px] px-4 text-gray-950 ocean:text-white"
+                    onClick={onEdit}
+                >
+                    編輯
                 </Button>
             </DialogFooter>
         </>

@@ -43,13 +43,29 @@ export type AddExpenseRequest = Omit<Expense, "timestamp"> & {
     calculation: ExpenseCalculation;
 };
 
-export type EditExpenseRequest = Omit<Expense, "splitsJson"> & {
-    splitsJson: string;
+export type CanonicalExpenseRecord = {
+    timestamp: string;
+    date: string;
+    itemName: string;
+    category: string;
+    payer: string;
+    payerName: string;
+    amount: number | null;
+    currency: string;
+    exchangeRate: number | null;
+    settled: boolean;
+    calculation: ExpenseCalculation | null;
+    shares?: Record<string, number> | null;
 };
 
-export const isAddExpenseRequest = (
-    r: AddExpenseRequest | EditExpenseRequest
-): r is AddExpenseRequest => "timestamp" in r;
+export type EditExpenseInput = {
+    timestamp: string;
+    payload: AddExpenseRequest;
+};
+
+export type EditExpenseWriteResult =
+    | { result: "saved"; isOperatorInvolved: boolean }
+    | { result: "rejected" | "unknown"; isOperatorInvolved?: undefined };
 
 export type AppScriptResponse<T, E = string> =
     | { ok: true; result: T }
