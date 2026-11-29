@@ -35,11 +35,11 @@ const InfoGroup: React.FC<InfoGroupProps> = ({
         <div className="mt-1 text-text-muted">
             <Icon size={20} />
         </div>
-        <div className="flex-1">
+        <div className="min-w-0 flex-1">
             <p className="block text-xs font-medium text-text-muted mb-1">
                 {label}
             </p>
-            <div className="text-text-main text-base">{children}</div>
+            <div className="text-text-main text-base wrap-anywhere">{children}</div>
         </div>
     </div>
 );
@@ -137,7 +137,7 @@ const ExpenseDetail: React.FC<Props> = ({ expense, onCancel, onEdit }) => {
 
     return (
         <>
-            <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+            <div className="min-h-0 overflow-y-auto px-4 pb-4 sm:px-6">
                 <div className="px-6 pt-2 pb-6 sm:py-8 text-center">
                     <p className="text-sm text-text-muted">我的花費</p>
                     <p className={`text-4xl font-bold text-accent`}>
@@ -173,7 +173,7 @@ const ExpenseDetail: React.FC<Props> = ({ expense, onCancel, onEdit }) => {
                     </InfoGroup>
                 </div>
             </div>
-            <DialogFooter className="flex-row justify-end">
+            <DialogFooter className="m-0 shrink-0 flex-row justify-end rounded-none bg-surface px-4 py-3">
                 <Button
                     type="button"
                     variant="outline"

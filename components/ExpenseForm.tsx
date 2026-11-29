@@ -144,10 +144,15 @@ export const ExpenseForm: React.FC<Props> = ({
             nameFor(email),
         ]),
     ];
-    const currencyOptions =
-        currency && !Object.hasOwn(currencies, currency)
-            ? [currency, ...Object.keys(currencies)]
-            : Object.keys(currencies);
+    const extraCurrency =
+        editDraft?.currency && !Object.hasOwn(currencies, editDraft.currency)
+            ? editDraft.currency
+            : currency && !Object.hasOwn(currencies, currency)
+              ? currency
+              : null;
+    const currencyOptions = extraCurrency
+        ? [extraCurrency, ...Object.keys(currencies)]
+        : Object.keys(currencies);
     const extraCategory =
         editDraft?.category && !categories.includes(editDraft.category)
             ? editDraft.category
@@ -399,6 +404,11 @@ export const ExpenseForm: React.FC<Props> = ({
                                             setCurrency(curr);
                                             if (Object.hasOwn(currencies, curr)) {
                                                 setExchangeRate(String(currencies[curr] ?? ""));
+                                            } else if (
+                                                editDraft?.currency === curr &&
+                                                editDraft.exchangeRate
+                                            ) {
+                                                setExchangeRate(editDraft.exchangeRate);
                                             }
                                         }}
                                         className={`px-3 py-1 text-xs rounded-full border transition-colors ${

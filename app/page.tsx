@@ -277,11 +277,11 @@ function ExpensePage({
                             載入支出中…
                         </p>
                     </div>
-                    <DialogFooter className="flex-row justify-end">
+                    <DialogFooter className="m-0 shrink-0 flex-row justify-end rounded-none bg-surface px-4 py-3">
                         <Button
                             type="button"
                             variant="outline"
-                            className="min-h-11 px-4"
+                            className="h-11 min-h-[44px] min-w-[44px] px-4"
                             onClick={cancelEditLoading}
                         >
                             取消
@@ -343,7 +343,7 @@ function ExpensePage({
                     className={
                         isFormMode
                             ? "sm:max-w-2xl bg-surface max-h-[85dvh] grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-clip p-0 transition-none"
-                            : "sm:max-w-2xl bg-surface max-h-[80vh] overflow-auto"
+                            : "sm:max-w-2xl bg-surface max-h-[85dvh] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-clip p-0"
                     }
                     style={
                         isFormOpen && keyboardViewport
@@ -360,7 +360,7 @@ function ExpensePage({
                         }
                     }}
                 >
-                    <DialogHeader className={isFormMode ? "px-4 py-3 pr-12" : undefined}>
+                    <DialogHeader className="px-4 py-3 pr-12">
                         <DialogTitle>
                             {getExpenseDialogTitle(dialogMode)}
                         </DialogTitle>

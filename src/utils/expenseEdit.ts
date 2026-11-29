@@ -231,9 +231,14 @@ export function mapExpenseRecordToFormDraft(
 
         if (method.kind === "equally") {
             const participants = Array.isArray(method.participants)
-                ? method.participants.filter(
-                      (email): email is string =>
-                          typeof email === "string" && email.length > 0,
+                ? Array.from(
+                      new Set(
+                          method.participants
+                              .map((email) =>
+                                  typeof email === "string" ? email.trim() : "",
+                              )
+                              .filter(Boolean),
+                      ),
                   )
                 : [];
             return {
@@ -254,8 +259,9 @@ export function mapExpenseRecordToFormDraft(
         const specificSplits: Record<string, string> = {};
         if (method.amounts && typeof method.amounts === "object") {
             for (const [email, value] of Object.entries(method.amounts)) {
-                if (!email) continue;
-                specificSplits[email] = value == null ? "" : String(value);
+                const member = email.trim();
+                if (!member) continue;
+                specificSplits[member] = value == null ? "" : String(value).trim();
             }
         }
         return {
