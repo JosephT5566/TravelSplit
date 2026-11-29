@@ -53,7 +53,7 @@ The actual ID token is expected to be protected by an HTTP-only cookie and is no
 
 - `getGcfUrl(path, sheetId)` appends the selected `sheetId` query parameter.
 - `apiFetch` retries once after 401/403 or known unauthorized error codes for expense/config routes.
-- `POST /add` only replays after a 401/403 and successful token refresh, while the original form's account and sheet are still active.
+- `POST /add` and `PATCH /edit` only replay after a 401/403 and successful token refresh, while the original form's account and sheet are still active.
 - `/todos` and `/todos/sync` requests always use a caller-pinned `sheetId` (never re-reading `getSelectedSheetId()` at send time) and opt out of treating HTTP 403 as unauthorized: `403 FORBIDDEN` does not trigger token refresh, redirect to `/`, or clear auth, and structured errors expose `error.code` (and HTTP status) via `TodoApiError`. `401 UNAUTHORIZED` shares the single-refresh queue, with `canReplayWrite` guarding `POST /todos/sync` writes (disabled for `keepalive` requests, which also skip the 15 s request timeout). If token refresh fails, Todo `GET` redirects to `/` like other GETs, whereas `POST /todos/sync` rejects with `TodoApiError` (`code: "UNAUTHORIZED"`) without redirecting so the outbox enters `auth-expired` while preserving local edits.
 - Token refresh is queued so concurrent failed requests share one refresh attempt.
 - GCF responses usually use `{ success, data, error }`; `/me` may return a user object directly.
@@ -63,13 +63,15 @@ Current GCF routes referenced by the app:
 
 - `GET /setting`
 - `GET /data`
+- `GET /expense` (`sheetId`, `timestamp` — returns the canonical payer-tab record with `calculation` or legacy `shares` for editing)
 - `POST /add`
+- `PATCH /edit` (`sheetId`, `{ timestamp, payload }` — updates/moves rows in place across affected tabs)
 - `DELETE /delete`
 - `GET /todos` (`sheetId`, optional `ownerEmail`)
 - `POST /todos/sync` (`sheetId`, `{ ops }`, 1–100 mixed `create`/`update`/`delete` ops; single atomic Sheets `:batchUpdate` returning per-op `{ opId, id, status, item?, duplicate?, deleted?, alreadyGone?, message? }` and `syncedAt`; legacy single-item `POST`/`PATCH`/`DELETE /todos` endpoints remain on the backend for rollback compatibility)
 - `GET /me` or equivalent current-user endpoint through the API wrapper
 
-Deploy order: backend `google-api-gcf` `POST /todos/sync` must be deployed before deploying frontend builds that depend on it. Legacy single-item todo endpoints stay available on the backend so frontend rollback remains safe.
+Deploy order: backend `google-api-gcf` `POST /todos/sync` and `GET /expense` + `PATCH /edit` must be deployed before deploying frontend builds that depend on them. Legacy single-item todo endpoints stay available on the backend so frontend rollback remains safe.
 
 ## Sheet Selection
 
@@ -89,6 +91,8 @@ The total field supports direct entry and a collapsible inline calculator. Calcu
 The add-expense form models the payer and the split separately. Single-person splits follow the payer until the user chooses a specific traveler. The equal and specified splits retain their inputs while the user switches modes within a draft. Only the active mode supplies the preview and the `splitsJson` payload for `POST /add`.
 
 The summary displays the entry currency. Specified shares are compared to the total in that currency before exchange-rate conversion. The form shows differences below the share inputs. Attempting to save an invalid split focuses its message and preserves the draft. On mobile, the summary and actions stay at the bottom of the dialog when the on-screen keyboard is closed and scroll with the fields when it opens.
+
+Editing existing expenses follows Option B: clicking a list row opens the read-only `支出詳情` dialog (`ExpenseDetail`) with `關閉` and `編輯` (shown even for settled rows). Clicking `編輯` keeps the same dialog, fetches the canonical payer-tab record via `GET /expense` (never guessing splits from local `splitsJson`), maps it with `mapExpenseRecordToFormDraft` (`calculation: null` rows prefill `指定金額` from `shares`), and switches to the shared `ExpenseForm` (`編輯支出`) submitting `PATCH /edit` (`useEditExpense`) with no offline outbox.
 
 ## Settlement Summary
 
@@ -118,8 +122,8 @@ changes. See [backend rollout notes](https://github.com/JosephT5566/google-api-g
 - `services/dataFetcher.ts` contains query and mutation hooks for config and expenses plus `useTodosQuery` for todo reads (`services/todoCache.ts` holds `getTodosQueryKey` and `createTodosQueryOptions`). The expense query waits for the selected sheet's config so it can map the sheet's member columns to email addresses.
 - Todo reads (`[TODOS_KEY, sheetId, ownerEmail]`) share the TanStack Query IndexedDB persister (`reactQuery`), use TanStack Query's default online `networkMode` (entering `fetchStatus === "paused"` when offline without cache while keeping cached reads readable offline), and do not retry 4xx `TodoApiError` responses (retrying up to 3 times only for non-4xx failures). Category grouping and per-group statistics are derived in memory from the rendered `TodoItem[]` with no extra query keys.
 - Todo writes no longer use TanStack Query mutations (or `networkMode: "always"` offline rejection); all writes go through the local-first IndexedDB outbox (`tripsplit-todo-outbox`) and `POST /todos/sync` (see `## Todo Page` below). When a sync batch confirms applied ops, `todoSyncManager` writes the reconciled server items back to the TanStack Query base cache with `setQueryData(queryKey, items, previousUpdatedAt ? { updatedAt: previousUpdatedAt } : undefined)` so sync write-back preserves the previous `dataUpdatedAt` and keeps `已儲存` distinct from `已更新` (invalidating the exact key if the base cache was `undefined`).
-- Confirmed `POST /add` responses close the form and invalidate the expense query for the submitting sheet and account. The list and summary use `GET /data` to determine which rows the account can see. The write response's `newRecord` is optional for this flow.
-- Confirmed adds and deletes show a success toast in the signed-in layout. A rejected add shows an error above the dialog actions, keeps the draft, and allows another submission. An unreadable response, a 20-second write deadline, or another unconfirmed add shows a warning in the dialog and blocks Save until the form closes. The warning asks the user to check the trip records before adding the expense again.
+- Confirmed `POST /add` and `PATCH /edit` responses close the form and invalidate the exact `[EXPENSES_KEY, sheetId, userEmail]` query for the submitting sheet and account. For `PATCH /edit`, when `isOperatorInvolved === false` the edited `timestamp` is synchronously removed from that cache key before invalidating `/data`. The list and summary use `GET /data` to determine which rows the account can see. The write response's `newRecord` / `updatedRecord` is optional for this flow.
+- Confirmed adds (`已新增支出`), edits (`已更新支出`), and deletes show a success toast in the signed-in layout. A rejected add or edit shows an error above the dialog actions (`無法新增支出，請重試。` / `無法更新支出，請重試。`), keeps the draft, and allows another submission. An unreadable response, a 20-second write deadline, or another unconfirmed write shows a warning in the dialog and blocks Save until the form closes or returns to detail (edit warns to check trip records before saving again, without saying `重新新增`).
 - A failed delete shows an error toast and keeps the row. A row without a timestamp shows a warning and sends no delete request.
 - `src/stores/ExpensesStore.tsx` exposes normalized expense state plus refresh status.
 - `src/stores/ConfigStore.tsx` merges default TWD currency config with sheet config and persists app-level display config.

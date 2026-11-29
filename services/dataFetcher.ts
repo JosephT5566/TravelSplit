@@ -4,6 +4,8 @@ import {
     Expense,
     SheetConfig,
     AddExpenseRequest,
+    EditExpenseInput,
+    EditExpenseWriteResult,
     ExpenseWriteResult,
     DeleteExpenseResponse,
     TodoItem,
@@ -14,6 +16,7 @@ import { useConfig } from "../src/stores/ConfigStore";
 import { EXPENSES_KEY, SHEET_CONFIG_KEY } from "./cacheKeys";
 import { createTodosQueryOptions } from "./todoCache";
 import logger from "@/src/utils/logger";
+import { applyEditSuccessToExpenses } from "@/src/utils/expenseEdit";
 import {
     getActiveSheetIdOrNull,
     isSheetSelectionRequired,
@@ -92,6 +95,54 @@ export const useAddExpense = (sheetId: string, userEmail: string) => {
             void queryClient.cancelQueries(filter)
                 .then(() => queryClient.invalidateQueries(filter))
                 .catch((error) => logger.error("Could not refresh saved expenses.", error));
+        },
+    });
+};
+
+export const useEditExpense = (sheetId: string, userEmail: string) => {
+    const queryClient = useQueryClient();
+    const isActive = useRef(false);
+    useLayoutEffect(() => {
+        isActive.current = true;
+        return () => {
+            isActive.current = false;
+        };
+    }, []);
+
+    return useMutation<EditExpenseWriteResult, Error, EditExpenseInput>({
+        mutationFn: ({ timestamp, payload }) =>
+            api.editExpense(
+                sheetId,
+                timestamp,
+                payload,
+                () => isActive.current && getActiveSheetIdOrNull() === sheetId,
+            ),
+        networkMode: "always",
+        retry: false,
+        onSuccess: (outcome, { timestamp }) => {
+            if (outcome.result !== "saved") return;
+
+            const queryKey = [EXPENSES_KEY, sheetId, userEmail];
+            if (outcome.isOperatorInvolved === false) {
+                queryClient.setQueryData<Expense[]>(queryKey, (old) =>
+                    applyEditSuccessToExpenses(old, {
+                        timestamp,
+                        isOperatorInvolved: false,
+                    }),
+                );
+            }
+
+            // /data is authoritative for which expenses this user can see.
+            const filter = {
+                queryKey,
+                exact: true,
+            };
+            void queryClient
+                .cancelQueries(filter)
+                .then(() => queryClient.invalidateQueries(filter))
+                .catch((error) =>
+                    logger.error("Could not refresh edited expenses.", error),
+                );
         },
     });
 };

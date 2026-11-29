@@ -13,7 +13,7 @@ The app is designed for real travel use: phones, intermittent network, outdoor r
 - State: React Context for app state and TanStack Query for server state.
 - Persistence: IndexedDB through `idb-keyval`, including the persisted TanStack Query cache (`reactQuery`) and a separate local-first todo outbox store (`tripsplit-todo-outbox`, falling back to memory when IndexedDB is unavailable).
 - Auth: Cloudflare Worker handles OAuth token exchange and session cookies.
-- API: Google Cloud Function exposes REST endpoints over Google Sheets (including batched `POST /todos/sync`; deploy backend `POST /todos/sync` before frontend builds that depend on it).
+- API: Google Cloud Function exposes REST endpoints over Google Sheets (including batched `POST /todos/sync` and expense edit routes `GET /expense` + `PATCH /edit`; deploy backend routes before frontend builds that depend on them).
 - Deployment: static export to GitHub Pages with Cloudflare in front.
 - PWA: manifest, service worker, offline page, and app-shell behavior live under `public/` and root layout components.
 
@@ -28,7 +28,7 @@ The app is designed for real travel use: phones, intermittent network, outdoor r
 
 ## Key Routes
 
-- `/`: main expense list and expense add/edit dialog (`支出` tab).
+- `/`: main expense list, read-only detail dialog (`支出詳情` with `關閉` / `編輯`), and shared add/edit expense form (`新增支出` / `編輯支出` via `GET /expense` and `PATCH /edit`) (`支出` tab).
 - `/summary`: expense summary (`統計` tab).
 - `/todos`: my trip todo list with local-first offline-capable editing backed by a separate IndexedDB outbox (`tripsplit-todo-outbox`) and batched `POST /todos/sync` transport, Option A quiet sync status line and per-item status dots (with retry/discard on failure), frontend-required per-user free-text category on add via category chips that appear only while the add row is focused, has a draft, or shows a category error (or a direct `建立第一個分類` field when no categories exist yet); backend still accepts empty so existing `未分類` items remain visible/editable, collapsible section grouping, read-only travel-mate todo views, grouped copy-to-my-list flow through the outbox with independent category carryover, and offline-capable GFM Markdown clipboard export from the compact header action button (`複製為 Markdown`, shortened to `Markdown` at `< 360px`) (`待辦` tab, left of `行程`; precached as `todos.html` in `public/sw.js`).
 - `/plan`: trip plan travel books and resource list (`行程` tab).

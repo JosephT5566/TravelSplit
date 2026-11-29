@@ -20,8 +20,15 @@ import { ToastNotice } from "@/components/ui/toast";
 import { ExpenseCalculator } from "@/components/ExpenseCalculator";
 import logger from "@/src/utils/logger";
 import { evaluateExpenseSplit, type ExpenseCalculation } from "@/src/utils/expenseSplits";
+import {
+    getExpenseFormSubmitFeedback,
+    type ExpenseFormDraft,
+    type ExpenseFormMode,
+} from "@/src/utils/expenseEdit";
 
 interface Props {
+    mode?: ExpenseFormMode;
+    initialDraft?: ExpenseFormDraft | null;
     onCancel: () => void;
     onSave: (expense: AddExpenseRequest) => void;
     submitState: ExpenseWriteResult | "idle" | "saving";
@@ -72,6 +79,8 @@ const InputGroup = ({
 );
 
 export const ExpenseForm: React.FC<Props> = ({
+    mode = "add",
+    initialDraft = null,
     onCancel,
     onSave,
     submitState,
@@ -82,23 +91,34 @@ export const ExpenseForm: React.FC<Props> = ({
 }) => {
     const { sheetConfig: config } = useConfig();
     const { categories, currencies, users } = config;
+    const editDraft = mode === "edit" ? initialDraft : null;
 
-    const [date, setDate] = useState(format(selectedDate, "yyyy-MM-dd"));
-    const [currency, setCurrency] = useState("TWD");
-    const [exchangeRate, setExchangeRate] = useState(
-        String(currencies[currency] ?? ""),
+    const [date, setDate] = useState(
+        () => editDraft?.date ?? format(selectedDate, "yyyy-MM-dd"),
     );
-    const [category, setCategory] = useState("");
-    const [payer, setPayer] = useState(userEmail);
-    const [itemName, setItemName] = useState("");
-    const [amount, setAmount] = useState<string>("");
+    const [currency, setCurrency] = useState(
+        () => editDraft?.currency ?? "TWD",
+    );
+    const [exchangeRate, setExchangeRate] = useState(
+        () => editDraft?.exchangeRate ?? String(currencies["TWD"] ?? ""),
+    );
+    const [category, setCategory] = useState(() => editDraft?.category ?? "");
+    const [payer, setPayer] = useState(() => editDraft?.payer || userEmail);
+    const [itemName, setItemName] = useState(() => editDraft?.itemName ?? "");
+    const [amount, setAmount] = useState<string>(() => editDraft?.amount ?? "");
 
-    const [splitMode, setSplitMode] = useState<(typeof splitModes)[number]["kind"]>("single");
-    const [singleRecipient, setSingleRecipient] = useState<string | null>(null);
-    const [selectedUsers, setSelectedUsers] = useState<string[]>([]);
+    const [splitMode, setSplitMode] = useState<
+        (typeof splitModes)[number]["kind"]
+    >(() => editDraft?.splitMode ?? "single");
+    const [singleRecipient, setSingleRecipient] = useState<string | null>(
+        () => editDraft?.singleRecipient ?? null,
+    );
+    const [selectedUsers, setSelectedUsers] = useState<string[]>(() =>
+        editDraft ? [...editDraft.selectedUsers] : [],
+    );
     const [specificSplits, setSpecificSplits] = useState<
         Record<string, string>
-    >({});
+    >(() => (editDraft ? { ...editDraft.specificSplits } : {}));
 
     const [amountError, setAmountError] = useState<string | null>(null);
     const [itemNameError, setItemNameError] = useState<string | null>(null);
@@ -107,6 +127,41 @@ export const ExpenseForm: React.FC<Props> = ({
     const memberEntries = Object.entries(users);
     const nameFor = (email: string) =>
         users[email] || (email === userEmail ? "我" : email.split("@")[0]);
+    const extraSplitEmails = new Set<string>();
+    if (singleRecipient && !Object.hasOwn(users, singleRecipient)) {
+        extraSplitEmails.add(singleRecipient);
+    }
+    for (const email of selectedUsers) {
+        if (email && !Object.hasOwn(users, email)) extraSplitEmails.add(email);
+    }
+    for (const email of Object.keys(specificSplits)) {
+        if (email && !Object.hasOwn(users, email)) extraSplitEmails.add(email);
+    }
+    const splitMemberEntries: [string, string][] = [
+        ...memberEntries,
+        ...Array.from(extraSplitEmails).map((email): [string, string] => [
+            email,
+            nameFor(email),
+        ]),
+    ];
+    const extraCurrency =
+        editDraft?.currency && !Object.hasOwn(currencies, editDraft.currency)
+            ? editDraft.currency
+            : currency && !Object.hasOwn(currencies, currency)
+              ? currency
+              : null;
+    const currencyOptions = extraCurrency
+        ? [extraCurrency, ...Object.keys(currencies)]
+        : Object.keys(currencies);
+    const extraCategory =
+        editDraft?.category && !categories.includes(editDraft.category)
+            ? editDraft.category
+            : category && !categories.includes(category)
+              ? category
+              : null;
+    const categoryOptions = extraCategory
+        ? [extraCategory, ...categories]
+        : categories;
     const recipient = singleRecipient ?? payer;
     const calculation: ExpenseCalculation = {
         amount,
@@ -169,33 +224,67 @@ export const ExpenseForm: React.FC<Props> = ({
         }
     }, [keyboardOpen]);
 
-    const isAddingExpense = submitState === "saving";
+    const isSavingExpense = submitState === "saving";
     const isWriteUnknown = submitState === "unknown";
+    const submitFeedback = getExpenseFormSubmitFeedback(mode, submitState);
 
     useEffect(() => {
-        if (isDialogOpen) {
+        if (mode !== "edit" || !isDialogOpen || !initialDraft) return;
+        setDate(initialDraft.date);
+        setCurrency(initialDraft.currency);
+        setExchangeRate(initialDraft.exchangeRate);
+        setCategory(initialDraft.category);
+        setPayer(initialDraft.payer || userEmail);
+        setItemName(initialDraft.itemName);
+        setAmount(initialDraft.amount);
+        setSplitMode(initialDraft.splitMode);
+        setSingleRecipient(initialDraft.singleRecipient);
+        setSelectedUsers([...initialDraft.selectedUsers]);
+        setSpecificSplits({ ...initialDraft.specificSplits });
+        setAmountError(null);
+        setItemNameError(null);
+        setCategoryError(null);
+        setSplitErrorAttempt(null);
+    }, [mode, isDialogOpen, initialDraft, userEmail]);
+
+    const previousModeRef = useRef<ExpenseFormMode>(mode);
+    useEffect(() => {
+        const switchedFromEdit =
+            previousModeRef.current === "edit" && mode === "add";
+        previousModeRef.current = mode;
+        if (mode !== "add") return;
+
+        if (isDialogOpen && !switchedFromEdit) {
             // When dialog opens, set the date to the selected date from the list
             setDate(format(selectedDate, "yyyy-MM-dd"));
-        } else {
-            // Reset all state values to their initial values when dialog closes
-            setDate(format(new Date(), "yyyy-MM-dd"));
-            setCurrency("TWD");
-            setExchangeRate(String(currencies["TWD"] ?? ""));
-            setCategory("");
-            setPayer(userEmail);
-            setItemName("");
-            setAmount("");
-            setSplitMode("single");
-            setSingleRecipient(null);
-            setSelectedUsers([]);
-            setSpecificSplits({});
-            setSplitErrorAttempt(null);
+            return;
         }
-    }, [isDialogOpen, selectedDate, currencies, userEmail]);
+
+        // Reset all state values to their initial values when dialog closes or switches back to add
+        setDate(
+            isDialogOpen
+                ? format(selectedDate, "yyyy-MM-dd")
+                : format(new Date(), "yyyy-MM-dd"),
+        );
+        setCurrency("TWD");
+        setExchangeRate(String(currencies["TWD"] ?? ""));
+        setCategory("");
+        setPayer(userEmail);
+        setItemName("");
+        setAmount("");
+        setSplitMode("single");
+        setSingleRecipient(null);
+        setSelectedUsers([]);
+        setSpecificSplits({});
+        setAmountError(null);
+        setItemNameError(null);
+        setCategoryError(null);
+        setSplitErrorAttempt(null);
+    }, [mode, isDialogOpen, selectedDate, currencies, userEmail]);
 
     const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();
-        if (isAddingExpense || isWriteUnknown) return;
+        if (isSavingExpense || isWriteUnknown) return;
 
         // Reset errors
         setAmountError(null);
@@ -259,7 +348,7 @@ export const ExpenseForm: React.FC<Props> = ({
             >
                 <fieldset
                     ref={fieldsRef}
-                    disabled={isAddingExpense}
+                    disabled={isSavingExpense}
                     className={classNames(
                         "min-w-0",
                         keyboardOpen
@@ -306,13 +395,21 @@ export const ExpenseForm: React.FC<Props> = ({
 
                             {/* Currency Quick Switch */}
                             <div className="flex gap-2 mt-4 overflow-x-auto max-w-full pb-2 no-scrollbar justify-center">
-                                {Object.keys(currencies).map((curr) => (
+                                {currencyOptions.map((curr) => (
                                     <button
                                         key={curr}
                                         type="button"
                                         onClick={() => {
+                                            if (curr === currency) return;
                                             setCurrency(curr);
-                                            setExchangeRate(String(currencies[curr] ?? ""));
+                                            if (Object.hasOwn(currencies, curr)) {
+                                                setExchangeRate(String(currencies[curr] ?? ""));
+                                            } else if (
+                                                editDraft?.currency === curr &&
+                                                editDraft.exchangeRate
+                                            ) {
+                                                setExchangeRate(editDraft.exchangeRate);
+                                            }
                                         }}
                                         className={`px-3 py-1 text-xs rounded-full border transition-colors ${
                                             currency === curr
@@ -342,14 +439,15 @@ export const ExpenseForm: React.FC<Props> = ({
                             )}
                         </div>
                         {/* exchange rate */}
-                        <div className="flex items-center justify-between mt-2">
-                            <span className="text-xs text-text-muted">
+                        <div className="flex items-center justify-between gap-2 mt-2">
+                            <span className="shrink-0 text-xs text-text-muted">
                                 匯率
                             </span>
                             <input
                                 type="number"
                                 inputMode="decimal"
-                                className="bg-transparent text-sm text-text-muted border-b border-transparent focus:border-border outline-none"
+                                aria-label="匯率"
+                                className="min-w-0 bg-transparent text-right text-sm text-text-muted border-b border-transparent focus:border-border outline-none"
                                 value={exchangeRate}
                                 min="0"
                                 step="any"
@@ -395,7 +493,7 @@ export const ExpenseForm: React.FC<Props> = ({
                                         : ""
                                 }`}
                             >
-                                {categories.map((cat) => (
+                                {categoryOptions.map((cat) => (
                                     <button
                                         key={cat}
                                         type="button"
@@ -441,6 +539,9 @@ export const ExpenseForm: React.FC<Props> = ({
                                 onChange={(e) => setPayer(e.target.value)}
                             >
                                 {!Object.hasOwn(users, userEmail) && <option value={userEmail}>我</option>}
+                                {payer && !Object.hasOwn(users, payer) && payer !== userEmail && (
+                                    <option value={payer}>{nameFor(payer)}</option>
+                                )}
                                 {memberEntries.map(([email, name]) => (
                                     <option key={email} value={email}>{name}</option>
                                 ))}
@@ -474,7 +575,7 @@ export const ExpenseForm: React.FC<Props> = ({
                                         onChange={(e) => setSingleRecipient(e.target.value || null)}
                                     >
                                         <option value="">跟隨付款人（{nameFor(payer)}）</option>
-                                        {memberEntries.map(([email, name]) => (
+                                        {splitMemberEntries.map(([email, name]) => (
                                             <option key={email} value={email}>{name}</option>
                                         ))}
                                     </select>
@@ -488,7 +589,7 @@ export const ExpenseForm: React.FC<Props> = ({
                                     aria-label="平分參與者"
                                     aria-describedby={showSplitError ? splitErrorId : undefined}
                                 >
-                                    {memberEntries.map(([email, name]) => (
+                                    {splitMemberEntries.map(([email, name]) => (
                                         <label key={email} className="flex min-h-11 min-w-0 max-w-full items-center gap-2 rounded-md border border-border px-3 py-2 text-base">
                                             <input
                                                 type="checkbox"
@@ -517,7 +618,7 @@ export const ExpenseForm: React.FC<Props> = ({
                                     aria-label="指定分攤金額"
                                     aria-describedby={showSplitError ? splitErrorId : undefined}
                                 >
-                                    {memberEntries.map(([email, name]) => (
+                                    {splitMemberEntries.map(([email, name]) => (
                                         <label
                                             key={email}
                                             className="flex min-h-11 items-center justify-between gap-2 rounded-md border border-border px-2 py-1"
@@ -565,7 +666,7 @@ export const ExpenseForm: React.FC<Props> = ({
                 </fieldset>
                 <DialogFooter className="m-0 shrink-0 flex-col gap-2 rounded-none bg-surface px-4 py-3 sm:flex-col">
                     <p role="status" className="sr-only">
-                        {isAddingExpense ? "正在儲存支出" : ""}
+                        {isSavingExpense ? "正在儲存支出" : ""}
                     </p>
                     <div>
                         <p
@@ -577,13 +678,10 @@ export const ExpenseForm: React.FC<Props> = ({
                         </p>
                     </div>
                     <div role="alert" className="empty:sr-only">
-                        {submitState === "rejected" && (
-                            <ToastNotice kind="error" message="無法新增支出，請重試。" />
-                        )}
-                        {isWriteUnknown && (
+                        {submitFeedback && (
                             <ToastNotice
-                                kind="warning"
-                                message="暫時無法確認是否已儲存。請先查看這個旅程的紀錄，再決定是否重新新增。"
+                                kind={submitFeedback.kind}
+                                message={submitFeedback.message}
                             />
                         )}
                     </div>
@@ -593,7 +691,7 @@ export const ExpenseForm: React.FC<Props> = ({
                             variant="outline"
                             className="min-h-11"
                             onClick={onCancel}
-                            disabled={isAddingExpense}
+                            disabled={isSavingExpense}
                         >
                             取消
                         </Button>
@@ -605,12 +703,12 @@ export const ExpenseForm: React.FC<Props> = ({
                                 !!itemNameError ||
                                 !!categoryError
                             }
-                            aria-disabled={isAddingExpense || isWriteUnknown}
+                            aria-disabled={isSavingExpense || isWriteUnknown}
                         >
-                            {isAddingExpense && (
+                            {isSavingExpense && (
                                 <Loader2 aria-hidden="true" className="animate-spin" />
                             )}
-                            {isAddingExpense ? "儲存中…" : "儲存支出"}
+                            {isSavingExpense ? "儲存中…" : "儲存支出"}
                         </Button>
                     </div>
                 </DialogFooter>

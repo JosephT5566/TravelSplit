@@ -1,5 +1,7 @@
 import type {
     AddExpenseRequest,
+    CanonicalExpenseRecord,
+    EditExpenseWriteResult,
     Expense,
     SheetConfig,
     User,
@@ -207,6 +209,23 @@ async function processGcfResponse<T>(response: Response): Promise<T> {
     }
 }
 
+function classifyExpenseWriteBody(
+    response: Response,
+    body: unknown,
+): ExpenseWriteResult {
+    if (typeof body !== "object" || body === null || !("success" in body)) {
+        return "unknown";
+    }
+    if (response.ok && body.success === true) return "saved";
+    if (
+        (response.ok || response.status === 400 || response.status === 422) &&
+        body.success === false
+    ) {
+        return "rejected";
+    }
+    return "unknown";
+}
+
 async function readExpenseWriteResult(
     response: Response,
 ): Promise<ExpenseWriteResult> {
@@ -214,18 +233,37 @@ async function readExpenseWriteResult(
         return "rejected";
     }
 
-    const result: unknown = await response.json();
-    if (typeof result !== "object" || result === null || !("success" in result)) {
-        return "unknown";
+    const body: unknown = await response.json();
+    return classifyExpenseWriteBody(response, body);
+}
+
+async function readEditExpenseWriteResult(
+    response: Response,
+): Promise<EditExpenseWriteResult> {
+    if (response.status === 401 || response.status === 403) {
+        return { result: "rejected" };
     }
-    if (response.ok && result.success === true) return "saved";
-    if (
-        (response.ok || response.status === 400 || response.status === 422) &&
-        result.success === false
-    ) {
-        return "rejected";
+
+    const body: unknown = await response.json();
+    const result = classifyExpenseWriteBody(response, body);
+    if (result !== "saved") {
+        return { result };
     }
-    return "unknown";
+
+    const data =
+        typeof body === "object" && body !== null && "data" in body
+            ? (body as { data?: unknown }).data
+            : undefined;
+    const rawInvolved =
+        typeof data === "object" &&
+        data !== null &&
+        "isOperatorInvolved" in data
+            ? (data as { isOperatorInvolved?: unknown }).isOperatorInvolved
+            : undefined;
+    const isOperatorInvolved =
+        typeof rawInvolved === "boolean" ? rawInvolved : true;
+
+    return { result: "saved", isOperatorInvolved };
 }
 
 // Special handler for /me which might not be wrapped in the GCF response format
@@ -498,6 +536,93 @@ export const api = {
             return await Promise.race([writeResult, deadline]);
         } catch {
             return "unknown";
+        } finally {
+            clearTimeout(timeout);
+        }
+    },
+
+    async getExpense(
+        sheetId: string,
+        timestamp: string,
+        signal?: AbortSignal,
+    ): Promise<CanonicalExpenseRecord> {
+        const trimmedTimestamp =
+            typeof timestamp === "string" ? timestamp.trim() : "";
+        if (!trimmedTimestamp) {
+            throw new Error("Missing expense timestamp.");
+        }
+        const trimmedSheetId =
+            typeof sheetId === "string" ? sheetId.trim() : "";
+        const url = new URL(getGcfUrl("/expense", trimmedSheetId));
+        url.searchParams.append("timestamp", trimmedTimestamp);
+
+        const response = await apiFetch(url.toString(), {
+            method: "GET",
+            credentials: "include",
+            ...(signal ? { signal } : {}),
+        });
+
+        const data = await processGcfResponse<unknown>(response);
+        if (typeof data !== "object" || data === null || Array.isArray(data)) {
+            throw new Error("Invalid expense response: expected an object.");
+        }
+        const record = data as Partial<CanonicalExpenseRecord>;
+        if (typeof record.timestamp !== "string" || !record.timestamp.trim()) {
+            throw new Error("Invalid expense response: missing timestamp.");
+        }
+        return record as CanonicalExpenseRecord;
+    },
+
+    async editExpense(
+        sheetId: string,
+        timestamp: string,
+        payload: AddExpenseRequest,
+        canReplayWrite: () => boolean,
+    ): Promise<EditExpenseWriteResult> {
+        const trimmedTimestamp =
+            typeof timestamp === "string" ? timestamp.trim() : "";
+        if (!trimmedTimestamp) {
+            logger.error("Could not edit expense: missing timestamp.");
+            return { result: "rejected" };
+        }
+        let url: string;
+        try {
+            const trimmedSheetId =
+                typeof sheetId === "string" ? sheetId.trim() : "";
+            url = getGcfUrl("/edit", trimmedSheetId);
+        } catch (error) {
+            logger.error("Could not construct the edit expense URL.", error);
+            return { result: "rejected" };
+        }
+
+        const controller = new AbortController();
+        let timeout: ReturnType<typeof setTimeout> | undefined;
+        const deadline = new Promise<EditExpenseWriteResult>((resolve) => {
+            timeout = setTimeout(() => {
+                resolve({ result: "unknown" });
+                controller.abort();
+            }, 20_000);
+        });
+        try {
+            const writeResult = apiFetch(
+                url,
+                {
+                    method: "PATCH",
+                    credentials: "include",
+                    redirect: "error",
+                    signal: controller.signal,
+                    body: JSON.stringify({
+                        timestamp: trimmedTimestamp,
+                        payload,
+                    }),
+                    headers: { "Content-Type": "application/json" },
+                },
+                { canReplayWrite },
+            ).then(readEditExpenseWriteResult);
+            writeResult.catch(() => {});
+            return await Promise.race([writeResult, deadline]);
+        } catch {
+            return { result: "unknown" };
         } finally {
             clearTimeout(timeout);
         }
