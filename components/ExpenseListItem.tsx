@@ -4,6 +4,9 @@ import { Loader2, Trash2 } from "lucide-react";
 import { useAuthState } from "../src/stores/AuthStore";
 import { useDeleteExpense } from "../services/dataFetcher";
 import { useToast } from "@/components/ui/toast";
+import { getMyShare } from "@/src/utils/expenseSplits";
+import { EXPENSE_CONFLICT_MESSAGE } from "@/src/utils/expenseEdit";
+import { useSelectedSheetId } from "@/src/hooks/useSelectedSheetId";
 
 interface ExpenseListItemProps {
     expense: Expense;
@@ -16,7 +19,8 @@ export const ExpenseListItem: React.FC<ExpenseListItemProps> = ({
 }) => {
     const { user } = useAuthState();
     const showToast = useToast();
-    const personalShare = user ? expense.splitsJson[user.email] : undefined;
+    const personalShare = user ? getMyShare(expense, user.email) : undefined;
+    const sheetId = useSelectedSheetId();
 
     const { mutateAsync: deleteExpenseMutation, isPending: isDeletingExpense } =
         useDeleteExpense();
@@ -36,7 +40,7 @@ export const ExpenseListItem: React.FC<ExpenseListItemProps> = ({
                         {expense.category}
                     </span>
                     <span className="text-xs text-text-muted">
-                        {expense.payer.split("@")[0]}
+                        {expense.payerName || expense.payer.split("@")[0]}
                     </span>
                 </div>
             </div>
@@ -58,7 +62,7 @@ export const ExpenseListItem: React.FC<ExpenseListItemProps> = ({
                         onClick={async (e) => {
                             e.stopPropagation();
                             if (isDeletingExpense) return;
-                            if (!expense.timestamp) {
+                            if (!expense.timestamp || !expense.updatedAt || !sheetId) {
                                 showToast({
                                     kind: "warning",
                                     message: "此筆支出缺少時間戳記，無法刪除。請重新整理後確認。",
@@ -68,7 +72,15 @@ export const ExpenseListItem: React.FC<ExpenseListItemProps> = ({
                             if (!confirm("真的要刪嗎？")) return;
 
                             try {
-                                await deleteExpenseMutation(expense.timestamp);
+                                const outcome = await deleteExpenseMutation({
+                                    sheetId,
+                                    timestamp: expense.timestamp,
+                                    updatedAt: expense.updatedAt,
+                                });
+                                if (outcome.result === "conflict") {
+                                    showToast({ kind: "warning", message: EXPENSE_CONFLICT_MESSAGE });
+                                    return;
+                                }
                                 showToast({ kind: "success", message: "已刪除支出" });
                             } catch {
                                 showToast({ kind: "error", message: "無法刪除支出，請重試。" });

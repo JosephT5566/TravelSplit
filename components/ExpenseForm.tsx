@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useRef, useState } from "react";
 import classNames from "classnames";
 import { isEmpty } from "lodash";
-import { AddExpenseRequest, ExpenseWriteResult } from "../src/types";
+import { AddExpenseRequest } from "../src/types";
 import { format } from "date-fns";
 import {
     X,
@@ -11,6 +11,7 @@ import {
     User as UserIcon,
     Users as UsersIcon,
     Loader2,
+    StickyNote,
     type LucideIcon,
 } from "lucide-react";
 import { useConfig } from "../src/stores/ConfigStore";
@@ -24,6 +25,7 @@ import {
     getExpenseFormSubmitFeedback,
     type ExpenseFormDraft,
     type ExpenseFormMode,
+    type ExpenseSubmitState,
 } from "@/src/utils/expenseEdit";
 
 interface Props {
@@ -31,7 +33,7 @@ interface Props {
     initialDraft?: ExpenseFormDraft | null;
     onCancel: () => void;
     onSave: (expense: AddExpenseRequest) => void;
-    submitState: ExpenseWriteResult | "idle" | "saving";
+    submitState: ExpenseSubmitState;
     userEmail: string;
     isDialogOpen: boolean;
     selectedDate: Date;
@@ -105,6 +107,7 @@ export const ExpenseForm: React.FC<Props> = ({
     const [category, setCategory] = useState(() => editDraft?.category ?? "");
     const [payer, setPayer] = useState(() => editDraft?.payer || userEmail);
     const [itemName, setItemName] = useState(() => editDraft?.itemName ?? "");
+    const [note, setNote] = useState(() => editDraft?.note ?? "");
     const [amount, setAmount] = useState<string>(() => editDraft?.amount ?? "");
 
     const [splitMode, setSplitMode] = useState<
@@ -236,6 +239,7 @@ export const ExpenseForm: React.FC<Props> = ({
         setCategory(initialDraft.category);
         setPayer(initialDraft.payer || userEmail);
         setItemName(initialDraft.itemName);
+        setNote(initialDraft.note ?? "");
         setAmount(initialDraft.amount);
         setSplitMode(initialDraft.splitMode);
         setSingleRecipient(initialDraft.singleRecipient);
@@ -271,6 +275,7 @@ export const ExpenseForm: React.FC<Props> = ({
         setCategory("");
         setPayer(userEmail);
         setItemName("");
+        setNote("");
         setAmount("");
         setSplitMode("single");
         setSingleRecipient(null);
@@ -330,8 +335,8 @@ export const ExpenseForm: React.FC<Props> = ({
             currency,
             payer,
             exchangeRate: Number(exchangeRate),
-            splitsJson: split.splits,
             calculation,
+            note,
         };
 
         onSave(expenseData);
@@ -661,6 +666,18 @@ export const ExpenseForm: React.FC<Props> = ({
                             >
                                 {showSplitError ? splitError : ""}
                             </p>
+                        </InputGroup>
+
+                        {/* Note */}
+                        <InputGroup icon={StickyNote} label="備註" htmlFor={`${fieldId}-note`}>
+                            <textarea
+                                id={`${fieldId}-note`}
+                                rows={2}
+                                placeholder="選填"
+                                className="w-full resize-none bg-transparent text-base border-b border-transparent focus:border-border outline-none transition-colors pb-1 text-text-main placeholder-text-muted/50"
+                                value={note}
+                                onChange={(e) => setNote(e.target.value)}
+                            />
                         </InputGroup>
                     </div>
                 </fieldset>

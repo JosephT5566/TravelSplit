@@ -9,9 +9,16 @@ export type { CanonicalExpenseRecord };
 
 export type ExpenseFormMode = "add" | "edit";
 
-export type ExpenseDialogMode = "add" | "detail" | "loading-edit" | "edit";
+export type ExpenseDialogMode = "add" | "detail" | "edit";
 
-export type ExpenseSubmitState = ExpenseWriteResult | "idle" | "saving";
+export type ExpenseSubmitState =
+    | ExpenseWriteResult
+    | "conflict"
+    | "idle"
+    | "saving";
+
+export const EXPENSE_CONFLICT_MESSAGE =
+    "資料已被其他人更新，已重新載入，請再確認後儲存。";
 
 export type ExpenseFormSubmitFeedback = {
     kind: "error" | "warning";
@@ -32,109 +39,14 @@ export type ExpenseFormDraft = {
     singleRecipient: string | null;
     selectedUsers: string[];
     specificSplits: Record<string, string>;
+    note: string;
 };
-
-const MAX_BIGINT_SCALE = 30;
-const EXACT_SHARE_DECIMALS = 4;
-const FALLBACK_SHARE_DECIMALS = [2, 4, 6] as const;
-
-type ParsedDecimal = {
-    units: bigint;
-    scale: number;
-};
-
-function parsePositiveDecimal(value: number): ParsedDecimal | null {
-    if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
-        return null;
-    }
-    const match = /^(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(value.toString());
-    if (!match) {
-        return null;
-    }
-    const intPart = match[1];
-    const fracPart = match[2] ?? "";
-    const exponent = Number(match[3] ?? 0);
-    const units = BigInt(intPart + fracPart);
-    if (units <= 0n) {
-        return null;
-    }
-    const scale = fracPart.length - exponent;
-    return { units, scale };
-}
-
-function formatBigIntDecimal(units: bigint, scale: number): string {
-    if (scale <= 0) {
-        return (units * 10n ** BigInt(-scale)).toString();
-    }
-    const digits = units.toString().padStart(scale + 1, "0");
-    const intPart = digits.slice(0, -scale);
-    const fracPart = digits.slice(-scale).replace(/0+$/, "");
-    return fracPart ? `${intPart}.${fracPart}` : intPart;
-}
-
-function formatPositiveNumber(value: number): string {
-    const parsed = parsePositiveDecimal(value);
-    if (!parsed || Math.abs(parsed.scale) > MAX_BIGINT_SCALE) {
-        return String(value);
-    }
-    return formatBigIntDecimal(parsed.units, parsed.scale);
-}
 
 function formatFiniteNumber(value: number | null | undefined): string {
     if (typeof value !== "number" || !Number.isFinite(value)) {
         return "";
     }
-    if (value > 0) {
-        return formatPositiveNumber(value);
-    }
     return String(value);
-}
-
-function convertTwdShareToCurrencyString(share: number, rate: number): string {
-    if (rate === 1) {
-        return formatPositiveNumber(share);
-    }
-    const parsedShare = parsePositiveDecimal(share);
-    const parsedRate = parsePositiveDecimal(rate);
-    if (!parsedShare || !parsedRate) {
-        return String(share / rate);
-    }
-
-    const shift = parsedRate.scale - parsedShare.scale;
-    if (Math.abs(shift) > MAX_BIGINT_SCALE) {
-        return String(share / rate);
-    }
-
-    const scaledRatio = (decimals: number): { num: bigint; den: bigint } => {
-        const totalShift = shift + decimals;
-        if (totalShift >= 0) {
-            return {
-                num: parsedShare.units * 10n ** BigInt(totalShift),
-                den: parsedRate.units,
-            };
-        }
-        return {
-            num: parsedShare.units,
-            den: parsedRate.units * 10n ** BigInt(-totalShift),
-        };
-    };
-
-    // Preserve exact terminating quotients up to 4 decimal places (e.g. 1800, 0.125).
-    const exact = scaledRatio(EXACT_SHARE_DECIMALS);
-    if (exact.num % exact.den === 0n) {
-        return formatBigIntDecimal(exact.num / exact.den, EXACT_SHARE_DECIMALS);
-    }
-
-    // For non-terminating decimals, round to 2 places (expanding if needed to stay positive).
-    for (const decimals of FALLBACK_SHARE_DECIMALS) {
-        const { num, den } = scaledRatio(decimals);
-        const rounded = (num * 2n + den) / (den * 2n);
-        if (rounded > 0n) {
-            return formatBigIntDecimal(rounded, decimals);
-        }
-    }
-
-    return formatPositiveNumber(share / rate);
 }
 
 function normalizeDateInput(rawDate: string | null | undefined): string {
@@ -149,35 +61,6 @@ function normalizeDateInput(rawDate: string | null | undefined): string {
     return `${match[1]}-${match[2].padStart(2, "0")}-${match[3].padStart(2, "0")}`;
 }
 
-function buildSpecificSplitsFromShares(
-    shares: Record<string, number> | null | undefined,
-    exchangeRate: number | null | undefined,
-): Record<string, string> {
-    if (!shares || typeof shares !== "object") {
-        return {};
-    }
-    const hasPositiveRate =
-        typeof exchangeRate === "number" &&
-        Number.isFinite(exchangeRate) &&
-        exchangeRate > 0;
-
-    const result: Record<string, string> = {};
-    for (const [email, share] of Object.entries(shares)) {
-        if (
-            !email ||
-            typeof share !== "number" ||
-            !Number.isFinite(share) ||
-            share <= 0
-        ) {
-            continue;
-        }
-        result[email] = hasPositiveRate
-            ? convertTwdShareToCurrencyString(share, exchangeRate)
-            : formatPositiveNumber(share);
-    }
-    return result;
-}
-
 export function mapExpenseRecordToFormDraft(
     record: CanonicalExpenseRecord,
 ): ExpenseFormDraft {
@@ -189,6 +72,7 @@ export function mapExpenseRecordToFormDraft(
             ? record.currency.trim()
             : "TWD";
     const payer = typeof record.payer === "string" ? record.payer.trim() : "";
+    const note = typeof record.note === "string" ? record.note : "";
 
     const calc = record.calculation;
     const method =
@@ -226,6 +110,7 @@ export function mapExpenseRecordToFormDraft(
                 singleRecipient: email && email !== payer ? email : null,
                 selectedUsers: [],
                 specificSplits: {},
+                note,
             };
         }
 
@@ -253,6 +138,7 @@ export function mapExpenseRecordToFormDraft(
                 singleRecipient: null,
                 selectedUsers: participants,
                 specificSplits: {},
+                note,
             };
         }
 
@@ -276,9 +162,11 @@ export function mapExpenseRecordToFormDraft(
             singleRecipient: null,
             selectedUsers: [],
             specificSplits,
+            note,
         };
     }
 
+    // Every canonical record has a calculation; never guess a split from totals.
     return {
         date,
         itemName,
@@ -290,38 +178,32 @@ export function mapExpenseRecordToFormDraft(
         splitMode: "specific",
         singleRecipient: null,
         selectedUsers: [],
-        specificSplits: buildSpecificSplitsFromShares(
-            record.shares,
-            record.exchangeRate,
-        ),
+        specificSplits: {},
+        note,
     };
 }
 
-export function applyEditSuccessToExpenses<T extends Pick<Expense, "timestamp">>(
-    expenses: T[],
-    outcome: { timestamp: string; isOperatorInvolved?: boolean },
-): T[];
-export function applyEditSuccessToExpenses<T extends Pick<Expense, "timestamp">>(
+/** Insert or replace one canonical record in the cached trip list. */
+export function upsertExpenseInList<T extends Pick<Expense, "timestamp">>(
     expenses: T[] | undefined,
-    outcome: { timestamp: string; isOperatorInvolved?: boolean },
-): T[] | undefined;
-export function applyEditSuccessToExpenses<T extends Pick<Expense, "timestamp">>(
+    record: T,
+): T[] {
+    if (!Array.isArray(expenses)) return [record];
+    const index = expenses.findIndex(
+        (expense) => expense.timestamp === record.timestamp,
+    );
+    if (index === -1) return [...expenses, record];
+    const next = expenses.slice();
+    next[index] = record;
+    return next;
+}
+
+export function removeExpenseFromList<T extends Pick<Expense, "timestamp">>(
     expenses: T[] | undefined,
-    {
-        timestamp,
-        isOperatorInvolved,
-    }: {
-        timestamp: string;
-        isOperatorInvolved?: boolean;
-    },
+    timestamp: string,
 ): T[] | undefined {
-    if (!Array.isArray(expenses)) {
-        return expenses;
-    }
-    if (isOperatorInvolved === false) {
-        return expenses.filter((expense) => expense.timestamp !== timestamp);
-    }
-    return expenses;
+    if (!Array.isArray(expenses)) return expenses;
+    return expenses.filter((expense) => expense.timestamp !== timestamp);
 }
 
 export function getExpenseFormSubmitFeedback(
@@ -336,6 +218,9 @@ export function getExpenseFormSubmitFeedback(
                     ? "無法更新支出，請重試。"
                     : "無法新增支出，請重試。",
         };
+    }
+    if (submitState === "conflict") {
+        return { kind: "warning", message: EXPENSE_CONFLICT_MESSAGE };
     }
     if (submitState === "unknown") {
         return {

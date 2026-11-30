@@ -11,12 +11,17 @@ import type {
     Expense,
 } from "../src/types.ts";
 import {
-    applyEditSuccessToExpenses,
+    EXPENSE_CONFLICT_MESSAGE,
     getExpenseDialogTitle,
     getExpenseFormSubmitFeedback,
     mapExpenseRecordToFormDraft,
+    removeExpenseFromList,
+    upsertExpenseInList,
 } from "../src/utils/expenseEdit.ts";
-import { evaluateExpenseSplit } from "../src/utils/expenseSplits.ts";
+import {
+    evaluateExpenseSplit,
+    filterInvolvedExpenses,
+} from "../src/utils/expenseSplits.ts";
 import { calculateSettlements } from "../src/utils/settlements.ts";
 
 const REPO_ROOT = path.resolve(
@@ -198,6 +203,8 @@ function makeCanonicalRecord(
             exchangeRate: "0.215",
             method: { kind: "equally", participants: [USER_MEI, USER_MING] },
         },
+        note: "",
+        updatedAt: "2026-11-30T01:23:45.000Z",
         ...overrides,
     };
 }
@@ -213,7 +220,6 @@ function makeEditPayload(
         amount: 4000,
         currency: "JPY",
         exchangeRate: 0.215,
-        splitsJson: { [USER_MEI]: 430, [USER_MING]: 430 },
         calculation: {
             amount: "4000",
             exchangeRate: "0.215",
@@ -224,18 +230,7 @@ function makeEditPayload(
 }
 
 function makeExpense(overrides: Partial<Expense> = {}): Expense {
-    return {
-        timestamp: "1732416000000-00000000-0000-4000-8000-000000000001",
-        date: "2026-11-24",
-        itemName: "午餐",
-        category: "餐飲",
-        payer: "小美",
-        amount: 3600,
-        currency: "JPY",
-        exchangeRate: 0.215,
-        splitsJson: { [USER_MEI]: 387, [USER_MING]: 387 },
-        ...overrides,
-    };
+    return makeCanonicalRecord(overrides);
 }
 
 beforeEach(() => {
@@ -281,6 +276,7 @@ test("mapExpenseRecordToFormDraft restores single split (payer pays for self -> 
         singleRecipient: null,
         selectedUsers: [],
         specificSplits: {},
+        note: "",
     });
 
     const evaluated = evaluateExpenseSplit({
@@ -398,292 +394,122 @@ test("mapExpenseRecordToFormDraft normalizes slash and ISO dates to YYYY-MM-DD",
     );
 });
 
-test("mapExpenseRecordToFormDraft converts legacy calculation=null TWD shares back to expense currency", () => {
-    const record = makeCanonicalRecord({
-        amount: 3600,
-        currency: "JPY",
-        exchangeRate: 0.215,
-        calculation: null,
-        shares: {
-            [USER_MEI]: 387,
-            [USER_MING]: 387,
-            [USER_HUA]: 0,
-            "negative@example.com": -10,
-            "nan@example.com": Number.NaN,
-        },
-    });
-
-    const draft = mapExpenseRecordToFormDraft(record);
-
-    assert.equal(draft.splitMode, "specific");
-    assert.equal(draft.amount, "3600");
-    assert.equal(draft.exchangeRate, "0.215");
-    assert.deepEqual(draft.specificSplits, {
-        [USER_MEI]: "1800",
-        [USER_MING]: "1800",
-    });
-
-    const evaluated = evaluateExpenseSplit({
-        amount: draft.amount,
-        exchangeRate: draft.exchangeRate,
-        method: { kind: "specific", amounts: draft.specificSplits },
-    });
-    assert.deepEqual(evaluated, {
-        kind: "valid",
-        summary: "3600.00",
-        splits: { [USER_MEI]: 387, [USER_MING]: 387 },
-    });
-});
-
-test("mapExpenseRecordToFormDraft avoids binary float artifacts on exact decimal share/rate division", () => {
-    const record = makeCanonicalRecord({
-        amount: 3,
-        currency: "USD",
-        exchangeRate: 0.1,
-        calculation: null,
-        shares: {
-            [USER_MEI]: 0.3,
-        },
-    });
-
-    const draft = mapExpenseRecordToFormDraft(record);
-    assert.deepEqual(draft.specificSplits, { [USER_MEI]: "3" });
-
-    const exactFractionRecord = makeCanonicalRecord({
-        amount: 1,
-        currency: "USD",
-        exchangeRate: 32,
-        calculation: null,
-        shares: {
-            [USER_MEI]: 4,
-            [USER_MING]: 28,
-        },
-    });
-    const exactFractionDraft = mapExpenseRecordToFormDraft(exactFractionRecord);
-    assert.deepEqual(exactFractionDraft.specificSplits, {
-        [USER_MEI]: "0.125",
-        [USER_MING]: "0.875",
-    });
-    assert.equal(
-        evaluateExpenseSplit({
-            amount: exactFractionDraft.amount,
-            exchangeRate: exactFractionDraft.exchangeRate,
-            method: {
-                kind: "specific",
-                amounts: exactFractionDraft.specificSplits,
-            },
-        }).kind,
-        "valid",
+test("mapExpenseRecordToFormDraft carries the note and keeps calculation as the only split source", () => {
+    const draft = mapExpenseRecordToFormDraft(
+        makeCanonicalRecord({ note: "多付了服務費", settled: true }),
     );
-});
-
-test("mapExpenseRecordToFormDraft handles legacy calculation=null when shares do not sum to amount without throwing", () => {
-    // 100 / 30 repeats (3.333...); 3.33 * 3 = 9.99 != 10.
-    const record = makeCanonicalRecord({
-        amount: 10,
-        currency: "USD",
-        exchangeRate: 30,
-        calculation: null,
-        shares: {
-            [USER_MEI]: 100,
-            [USER_MING]: 100,
-            [USER_HUA]: 100,
-        },
-    });
-
-    const draft = mapExpenseRecordToFormDraft(record);
-
-    assert.equal(draft.splitMode, "specific");
-    assert.deepEqual(draft.specificSplits, {
-        [USER_MEI]: "3.33",
-        [USER_MING]: "3.33",
-        [USER_HUA]: "3.33",
-    });
-
-    const evaluated = evaluateExpenseSplit({
-        amount: draft.amount,
-        exchangeRate: draft.exchangeRate,
-        method: { kind: "specific", amounts: draft.specificSplits },
-    });
-    assert.deepEqual(evaluated, {
-        kind: "mismatch",
-        summary: "9.99",
-        direction: "under",
-        difference: "0.01",
-    });
-});
-
-test("mapExpenseRecordToFormDraft falls back to raw TWD shares when calculation=null and rate is missing or non-positive", () => {
-    for (const rate of [null, 0, -0.2]) {
-        const record = makeCanonicalRecord({
-            amount: 500,
-            currency: "JPY",
-            exchangeRate: rate,
-            calculation: null,
-            shares: {
-                [USER_MEI]: 107.5,
-                [USER_MING]: 200,
-                [USER_HUA]: 0,
-            },
-        });
-
-        const draft = mapExpenseRecordToFormDraft(record);
-
-        assert.equal(draft.splitMode, "specific");
-        assert.equal(draft.exchangeRate, rate === null ? "" : String(rate));
-        assert.deepEqual(draft.specificSplits, {
-            [USER_MEI]: "107.5",
-            [USER_MING]: "200",
-        });
-        assert.equal(
-            evaluateExpenseSplit({
-                amount: draft.amount,
-                exchangeRate: draft.exchangeRate,
-                method: { kind: "specific", amounts: draft.specificSplits },
-            }).kind,
-            "invalid-splits",
-        );
-    }
-
-    // Missing amount and missing shares never throw.
-    const sparseRecord = makeCanonicalRecord({
-        amount: null,
-        exchangeRate: null,
-        calculation: null,
-        shares: undefined,
-    });
-    const sparseDraft = mapExpenseRecordToFormDraft(sparseRecord);
-    assert.equal(sparseDraft.splitMode, "specific");
-    assert.equal(sparseDraft.amount, "");
-    assert.equal(sparseDraft.exchangeRate, "");
-    assert.deepEqual(sparseDraft.specificSplits, {});
+    assert.equal(draft.note, "多付了服務費");
+    assert.equal(draft.splitMode, "equally");
+    assert.deepEqual(draft.selectedUsers, [USER_MEI, USER_MING]);
+    assert.equal(mapExpenseRecordToFormDraft(makeCanonicalRecord({ note: "" })).note, "");
 });
 
 // ---------------------------------------------------------------------------
-// 2. applyEditSuccessToExpenses & calculateSettlements
+// 2. Cache helpers (optimistic insert / replace / remove) and settlements
 // ---------------------------------------------------------------------------
 
-test("applyEditSuccessToExpenses removes edited row only when isOperatorInvolved is false", () => {
+test("upsertExpenseInList inserts new records and replaces by timestamp without mutating", () => {
     const first = makeExpense({ timestamp: "ts-1", itemName: "午餐" });
     const second = makeExpense({ timestamp: "ts-2", itemName: "車票" });
-    const expenses = [first, second];
+    const list = [first, second];
 
-    // Still involved -> exact same array reference (invalidate refreshes from /data).
-    const sameWhenInvolved = applyEditSuccessToExpenses(expenses, {
-        timestamp: "ts-1",
-        isOperatorInvolved: true,
-    });
-    assert.equal(sameWhenInvolved, expenses);
+    const replaced = upsertExpenseInList(list, { ...first, itemName: "午餐（修改）", updatedAt: "2026-11-30T02:00:00.000Z" });
+    assert.notEqual(replaced, list);
+    assert.deepEqual(replaced.map((e) => e.itemName), ["午餐（修改）", "車票"]);
+    assert.equal(replaced[0].updatedAt, "2026-11-30T02:00:00.000Z");
+    assert.deepEqual(list, [first, second]);
 
-    // Omitted flag -> defaults to keeping the list unchanged.
-    const sameWhenOmitted = applyEditSuccessToExpenses(expenses, {
-        timestamp: "ts-1",
-    });
-    assert.equal(sameWhenOmitted, expenses);
-
-    // Operator removed from split -> new array without ts-1; original untouched.
-    const filtered = applyEditSuccessToExpenses(expenses, {
-        timestamp: "ts-1",
-        isOperatorInvolved: false,
-    });
-    assert.notEqual(filtered, expenses);
-    assert.deepEqual(filtered, [second]);
-    assert.deepEqual(expenses, [first, second]);
-
-    // Undefined cache stays undefined.
-    assert.equal(
-        applyEditSuccessToExpenses(undefined, {
-            timestamp: "ts-1",
-            isOperatorInvolved: false,
-        }),
-        undefined,
-    );
+    const third = makeExpense({ timestamp: "ts-3", itemName: "門票" });
+    assert.deepEqual(upsertExpenseInList(list, third).map((e) => e.timestamp), ["ts-1", "ts-2", "ts-3"]);
+    assert.deepEqual(upsertExpenseInList(undefined, third), [third]);
 });
 
-test("calculateSettlements reflects updated splitsJson/payer and removed rows after edit", () => {
-    const tsLunch = "ts-lunch";
-    const tsTicket = "ts-ticket";
-    const beforeEdit: Expense[] = [
-        makeExpense({
-            timestamp: tsLunch,
-            payer: "小美",
-            splitsJson: { [USER_MEI]: 387, [USER_MING]: 387 },
-        }),
-        makeExpense({
-            timestamp: tsTicket,
-            payer: "小明",
-            splitsJson: { [USER_MEI]: 100, [USER_MING]: 100 },
-        }),
-    ];
+test("removeExpenseFromList drops only the matching timestamp", () => {
+    const first = makeExpense({ timestamp: "ts-1" });
+    const second = makeExpense({ timestamp: "ts-2" });
+    assert.deepEqual(removeExpenseFromList([first, second], "ts-1"), [second]);
+    assert.equal(removeExpenseFromList(undefined, "ts-1"), undefined);
+});
 
-    // Before edit: 小美 paid 387 for 小明, 小明 paid 100 for 小美 -> net +287.
+test("calculateSettlements follows calculation/payer edits and drops expenses after removing myself", () => {
+    const lunch = makeExpense({ timestamp: "ts-lunch" });
+    const ticket = makeExpense({
+        timestamp: "ts-ticket",
+        payer: USER_MING,
+        payerName: "小明",
+        calculation: {
+            amount: "200",
+            exchangeRate: "1",
+            method: { kind: "equally", participants: [USER_MEI, USER_MING] },
+        },
+    });
+    // 小美 paid 387 for 小明; 小明 paid 100 for 小美 -> net +287 (same as the old splitsJson result).
     assert.deepEqual(
-        calculateSettlements({
-            expenses: beforeEdit,
-            currentUserEmail: USER_MEI,
-            users: USERS,
-        }),
+        calculateSettlements({ expenses: [lunch, ticket], currentUserEmail: USER_MEI, users: USERS }),
         [{ email: USER_MING, balance: 287 }],
     );
 
-    // After edit: lunch changed to 小華 paying, split equally among all 3 (258 each).
-    const afterEdit: Expense[] = [
-        {
-            ...beforeEdit[0],
-            payer: "小華",
-            splitsJson: { [USER_MEI]: 258, [USER_MING]: 258, [USER_HUA]: 258 },
+    const lunchByHua = {
+        ...lunch,
+        payer: USER_HUA,
+        payerName: "小華",
+        calculation: {
+            amount: "3600",
+            exchangeRate: "0.215",
+            method: { kind: "equally" as const, participants: [USER_MEI, USER_MING, USER_HUA] },
         },
-        beforeEdit[1],
-    ];
+    };
     assert.deepEqual(
-        calculateSettlements({
-            expenses: afterEdit,
-            currentUserEmail: USER_MEI,
-            users: USERS,
-        }),
+        calculateSettlements({ expenses: [lunchByHua, ticket], currentUserEmail: USER_MEI, users: USERS }),
         [
             { email: USER_MING, balance: -100 },
             { email: USER_HUA, balance: -258 },
         ],
     );
 
-    // After operator 小美 is removed from tsLunch completely.
-    const afterRemoved = applyEditSuccessToExpenses(beforeEdit, {
-        timestamp: tsLunch,
-        isOperatorInvolved: false,
-    });
+    // 小華 pays and 小美 is no longer in the split: it leaves 小美's list and settlements.
+    const withoutMei = {
+        ...lunchByHua,
+        calculation: {
+            ...lunchByHua.calculation,
+            method: { kind: "equally" as const, participants: [USER_MING, USER_HUA] },
+        },
+    };
+    assert.deepEqual(filterInvolvedExpenses([withoutMei, ticket], USER_MEI).map((e) => e.timestamp), ["ts-ticket"]);
     assert.deepEqual(
-        calculateSettlements({
-            expenses: afterRemoved,
-            currentUserEmail: USER_MEI,
-            users: USERS,
-        }),
+        calculateSettlements({ expenses: [withoutMei, ticket], currentUserEmail: USER_MEI, users: USERS }),
         [{ email: USER_MING, balance: -100 }],
     );
 });
 
-test("cache update scopes strictly to [EXPENSES_KEY, sheetId, userEmail]", () => {
+test("expenses cache key is per sheet (no email), versioned, with a 5 minute staleTime", async () => {
+    const cacheKeys = await import("../services/cacheKeys.ts");
+    assert.equal(cacheKeys.EXPENSES_KEY, "tripsplit_expenses_v2");
+    assert.notEqual(cacheKeys.EXPENSES_KEY, cacheKeys.LEGACY_EXPENSES_KEY);
+    assert.equal(cacheKeys.EXPENSES_STALE_TIME_MS, 5 * 60 * 1000);
+
+    const source = readFileSync(path.join(REPO_ROOT, "services/dataFetcher.ts"), "utf8");
+    assert.match(source, /\[EXPENSES_KEY, sheetId\] as const/);
+    assert.match(source, /staleTime: EXPENSES_STALE_TIME_MS/);
+    assert.equal(/refetchOnWindowFocus:\s*true/.test(source), false);
+    const queryClientSource = readFileSync(path.join(REPO_ROOT, "services/queryClient.ts"), "utf8");
+    assert.match(queryClientSource, /refetchOnWindowFocus: false/);
+    assert.match(queryClientSource, /removeQueries\(\{ queryKey: \[EXPENSES_KEY\] \}\)/);
+    assert.match(queryClientSource, /removeQueries\(\{ queryKey: \[LEGACY_EXPENSES_KEY\] \}\)/);
+});
+
+test("cache updates touch only [EXPENSES_KEY, sheetId]", () => {
     const queryClient = new QueryClient();
-    const targetKey = [EXPENSES_KEY, SHEET_A, USER_MEI];
-    const otherSheetKey = [EXPENSES_KEY, SHEET_B, USER_MEI];
-    const otherUserKey = [EXPENSES_KEY, SHEET_A, USER_MING];
+    const keyA = [EXPENSES_KEY, SHEET_A];
+    const keyB = [EXPENSES_KEY, SHEET_B];
+    const row = makeExpense({ timestamp: "ts-shared" });
+    queryClient.setQueryData<Expense[]>(keyA, [row]);
+    queryClient.setQueryData<Expense[]>(keyB, [row]);
 
-    const sharedTs = "ts-shared";
-    const row = makeExpense({ timestamp: sharedTs });
-    queryClient.setQueryData<Expense[]>(targetKey, [row]);
-    queryClient.setQueryData<Expense[]>(otherSheetKey, [row]);
-    queryClient.setQueryData<Expense[]>(otherUserKey, [row]);
+    queryClient.setQueryData<Expense[]>(keyA, (old) => removeExpenseFromList(old, "ts-shared"));
 
-    queryClient.setQueryData<Expense[]>(targetKey, (old) =>
-        applyEditSuccessToExpenses(old, {
-            timestamp: sharedTs,
-            isOperatorInvolved: false,
-        }),
-    );
-
-    assert.deepEqual(queryClient.getQueryData(targetKey), []);
-    assert.deepEqual(queryClient.getQueryData(otherSheetKey), [row]);
-    assert.deepEqual(queryClient.getQueryData(otherUserKey), [row]);
+    assert.deepEqual(queryClient.getQueryData(keyA), []);
+    assert.deepEqual(queryClient.getQueryData(keyB), [row]);
 });
 
 // ---------------------------------------------------------------------------
@@ -703,117 +529,68 @@ test("src/types.ts no longer defines legacy inverted EditExpenseRequest or isAdd
 // 4. services/api.ts: getExpense & editExpense
 // ---------------------------------------------------------------------------
 
-test("api.getExpense fetches GET /expense?sheetId&timestamp and returns canonical record", async () => {
-    const canonical = makeCanonicalRecord();
-    const calls = mockFetch(() =>
-        jsonResponse({ success: true, data: canonical }, 200),
-    );
+test("api.getExpenses fetches GET /expenses?sheetId without email and returns canonical records", async () => {
+    const records = [makeCanonicalRecord(), makeCanonicalRecord({ timestamp: "ts-2", note: "備註" })];
+    const calls = mockFetch(() => jsonResponse({ success: true, data: records }, 200));
     const controller = new AbortController();
 
-    const record = await api.getExpense(
-        SHEET_A,
-        canonical.timestamp,
-        controller.signal,
-    );
-
-    assert.deepEqual(record, canonical);
+    assert.deepEqual(await api.getExpenses(SHEET_A, controller.signal), records);
     assert.equal(calls.length, 1);
     const url = new URL(calls[0].url);
-    assert.equal(url.pathname, "/expense");
+    assert.equal(url.pathname, "/expenses");
     assert.equal(url.searchParams.get("sheetId"), SHEET_A);
-    assert.equal(url.searchParams.get("timestamp"), canonical.timestamp);
+    assert.equal(url.searchParams.has("email"), false);
     assert.equal(calls[0].init?.method, "GET");
-    assert.equal(calls[0].init?.credentials, "include");
-    assert.equal(calls[0].init?.signal, controller.signal);
 });
 
-test("api.getExpense validates missing timestamp and invalid data payloads", async () => {
-    const calls = mockFetch(() =>
-        jsonResponse({ success: true, data: makeCanonicalRecord() }, 200),
-    );
-
-    await assert.rejects(
-        api.getExpense(SHEET_A, "   "),
-        /Missing expense timestamp/,
-    );
-    assert.equal(calls.length, 0);
-
-    for (const invalidData of [null, [], "text", 42]) {
-        mockFetch(() =>
-            jsonResponse({ success: true, data: invalidData }, 200),
-        );
-        await assert.rejects(
-            api.getExpense(SHEET_A, "ts-1"),
-            /expected an object/,
-        );
+test("api.getExpenses rejects responses that are not canonical records", async () => {
+    for (const data of [null, {}, [{ timestamp: "x" }], [{ ...makeCanonicalRecord(), calculation: null }]]) {
+        mockFetch(() => jsonResponse({ success: true, data }, 200));
+        await assert.rejects(api.getExpenses(SHEET_A));
     }
-
-    mockFetch(() =>
-        jsonResponse(
-            { success: true, data: { ...makeCanonicalRecord(), timestamp: "" } },
-            200,
-        ),
-    );
-    await assert.rejects(
-        api.getExpense(SHEET_A, "ts-1"),
-        /missing timestamp/,
-    );
-
-    mockFetch(() =>
-        jsonResponse(
-            {
-                success: false,
-                data: null,
-                error: { code: "NOT_FOUND", message: "Expense not found" },
-            },
-            404,
-            "Not Found",
-        ),
-    );
-    await assert.rejects(api.getExpense(SHEET_A, "ts-missing"), /Failed to fetch/);
 });
 
-test("api.getExpense retries once after 401 token refresh", async () => {
-    const canonical = makeCanonicalRecord();
-    let expenseAttempts = 0;
-    const calls = mockFetch((url) => {
-        if (url.startsWith(`${AUTH_PROXY_BASE}/auth/travel-split/refresh`)) {
-            return jsonResponse({ ok: true }, 200);
-        }
-        expenseAttempts += 1;
-        if (expenseAttempts === 1) {
-            return jsonResponse({ success: false }, 401, "Unauthorized");
-        }
-        return jsonResponse({ success: true, data: canonical }, 200);
+test("api.deleteExpense sends timestamp + updatedAt and maps 409 to conflict", async () => {
+    const current = makeCanonicalRecord({ updatedAt: "2026-11-30T03:00:00.000Z" });
+    const calls = mockFetch(() =>
+        jsonResponse({ success: true, data: { deletedTimestamp: current.timestamp, deletedCount: 1 } }, 200),
+    );
+    assert.deepEqual(
+        await api.deleteExpense(SHEET_A, current.timestamp, "2026-11-30T01:00:00.000Z"),
+        { result: "deleted", timestamp: current.timestamp },
+    );
+    const url = new URL(calls[0].url);
+    assert.equal(url.pathname, "/delete");
+    assert.equal(url.searchParams.get("sheetId"), SHEET_A);
+    assert.equal(calls[0].init?.method, "DELETE");
+    assert.deepEqual(JSON.parse(String(calls[0].init?.body)), {
+        timestamp: current.timestamp,
+        updatedAt: "2026-11-30T01:00:00.000Z",
     });
 
-    const record = await api.getExpense(SHEET_A, canonical.timestamp);
-    assert.deepEqual(record, canonical);
-    assert.equal(expenseAttempts, 2);
-    assert.equal(calls.length, 3);
-});
-
-test("api.editExpense sends PATCH /edit with { timestamp, payload } and parses isOperatorInvolved", async () => {
-    const ts = "1732416000000-00000000-0000-4000-8000-000000000001";
-    const payload = makeEditPayload();
-
-    const calls = mockFetch(() =>
-        jsonResponse(
-            {
-                success: true,
-                data: {
-                    timestamp: ts,
-                    operatorName: "小美",
-                    updatedRecord: { 時間戳記: ts },
-                    isOperatorInvolved: true,
-                },
-            },
-            200,
-        ),
+    mockFetch(() =>
+        jsonResponse({ success: false, data: { current }, error: { code: "CONFLICT", message: "stale" } }, 409, "Conflict"),
+    );
+    assert.deepEqual(
+        await api.deleteExpense(SHEET_A, current.timestamp, "stale"),
+        { result: "conflict", current },
     );
 
-    const savedInvolved = await api.editExpense(SHEET_A, ts, payload, () => true);
-    assert.deepEqual(savedInvolved, { result: "saved", isOperatorInvolved: true });
+    mockFetch(() => jsonResponse({ success: true, data: { deletedTimestamp: "other", deletedCount: 1 } }, 200));
+    await assert.rejects(api.deleteExpense(SHEET_A, current.timestamp, "x"));
+});
+
+test("api.editExpense sends PATCH /edit with { timestamp, updatedAt, payload } and returns the saved record", async () => {
+    const ts = "1732416000000-00000000-0000-4000-8000-000000000001";
+    const payload = { ...makeEditPayload(), note: "新的備註" };
+    const saved = makeCanonicalRecord({ itemName: payload.itemName, note: "新的備註", updatedAt: "2026-11-30T02:00:00.000Z" });
+
+    const calls = mockFetch(() => jsonResponse({ success: true, data: saved }, 200));
+
+    assert.deepEqual(
+        await api.editExpense(SHEET_A, ts, "2026-11-30T01:23:45.000Z", payload, () => true),
+        { result: "saved", record: saved },
+    );
     assert.equal(calls.length, 1);
     const url = new URL(calls[0].url);
     assert.equal(url.pathname, "/edit");
@@ -823,41 +600,51 @@ test("api.editExpense sends PATCH /edit with { timestamp, payload } and parses i
     assert.equal(calls[0].init?.redirect, "error");
     assert.deepEqual(JSON.parse(String(calls[0].init?.body)), {
         timestamp: ts,
+        updatedAt: "2026-11-30T01:23:45.000Z",
         payload,
     });
 
-    // isOperatorInvolved: false
+    // A success without a canonical record cannot be applied to the cache.
+    for (const data of [{ timestamp: ts }, null, { isOperatorInvolved: true }]) {
+        mockFetch(() => jsonResponse({ success: true, data }, 200));
+        assert.deepEqual(
+            await api.editExpense(SHEET_A, ts, "u", payload, () => true),
+            { result: "unknown" },
+        );
+    }
+});
+
+test("api.editExpense maps HTTP 409 CONFLICT to conflict with the server's current record", async () => {
+    const current = makeCanonicalRecord({ itemName: "別人改的", updatedAt: "2026-11-30T05:00:00.000Z" });
     mockFetch(() =>
         jsonResponse(
-            {
-                success: true,
-                data: {
-                    timestamp: ts,
-                    operatorName: "小美",
-                    updatedRecord: null,
-                    isOperatorInvolved: false,
-                },
-            },
-            200,
+            { success: false, data: { current }, error: { code: "CONFLICT", message: "stale" } },
+            409,
+            "Conflict",
         ),
     );
-    const savedNotInvolved = await api.editExpense(
-        SHEET_A,
-        ts,
-        payload,
-        () => true,
+    assert.deepEqual(
+        await api.editExpense(SHEET_A, current.timestamp, "stale", makeEditPayload(), () => true),
+        { result: "conflict", current },
     );
-    assert.deepEqual(savedNotInvolved, {
-        result: "saved",
-        isOperatorInvolved: false,
-    });
 
-    // Missing or non-boolean isOperatorInvolved defaults safely to true.
-    for (const data of [{ timestamp: ts }, null, { isOperatorInvolved: "false" }]) {
-        mockFetch(() => jsonResponse({ success: true, data }, 200));
-        const res = await api.editExpense(SHEET_A, ts, payload, () => true);
-        assert.deepEqual(res, { result: "saved", isOperatorInvolved: true });
-    }
+    mockFetch(() => jsonResponse({ success: false, data: null }, 409, "Conflict"));
+    assert.deepEqual(
+        await api.editExpense(SHEET_A, current.timestamp, "stale", makeEditPayload(), () => true),
+        { result: "conflict", current: null },
+    );
+});
+
+test("api.addExpense posts the payload with note and returns the created record", async () => {
+    const created = makeCanonicalRecord({ timestamp: "ts-new", note: "備註" });
+    const calls = mockFetch(() => jsonResponse({ success: true, data: created }, 200));
+    const payload = { ...makeEditPayload(), note: "備註" };
+    assert.deepEqual(await api.addExpense(payload, SHEET_A, () => true), {
+        result: "saved",
+        record: created,
+    });
+    assert.equal(new URL(calls[0].url).pathname, "/add");
+    assert.deepEqual(JSON.parse(String(calls[0].init?.body)), { payload });
 });
 
 test("api.editExpense classifies rejected and unknown responses identically to readExpenseWriteResult", async () => {
@@ -867,11 +654,11 @@ test("api.editExpense classifies rejected and unknown responses identically to r
     // Missing timestamp or sheetId rejects without calling fetch.
     const noFetchCalls = mockFetch(() => jsonResponse({ success: true }, 200));
     assert.deepEqual(
-        await api.editExpense(SHEET_A, "  ", payload, () => true),
+        await api.editExpense(SHEET_A, "  ", "u", payload, () => true),
         { result: "rejected" },
     );
     assert.deepEqual(
-        await api.editExpense("  ", ts, payload, () => true),
+        await api.editExpense("  ", ts, "u", payload, () => true),
         { result: "rejected" },
     );
     assert.equal(noFetchCalls.length, 0);
@@ -889,7 +676,7 @@ test("api.editExpense classifies rejected and unknown responses identically to r
             ),
         );
         assert.deepEqual(
-            await api.editExpense(SHEET_A, ts, payload, () => true),
+            await api.editExpense(SHEET_A, ts, "u", payload, () => true),
             { result: "rejected" },
         );
     }
@@ -903,26 +690,26 @@ test("api.editExpense classifies rejected and unknown responses identically to r
             ),
         );
         assert.deepEqual(
-            await api.editExpense(SHEET_A, ts, payload, () => true),
+            await api.editExpense(SHEET_A, ts, "u", payload, () => true),
             { result: "unknown" },
         );
     }
 
     mockFetch(() => new Response("not json", { status: 200 }));
     assert.deepEqual(
-        await api.editExpense(SHEET_A, ts, payload, () => true),
+        await api.editExpense(SHEET_A, ts, "u", payload, () => true),
         { result: "unknown" },
     );
 
     mockFetch(() => jsonResponse({ ok: true }, 200));
     assert.deepEqual(
-        await api.editExpense(SHEET_A, ts, payload, () => true),
+        await api.editExpense(SHEET_A, ts, "u", payload, () => true),
         { result: "unknown" },
     );
 
     mockFetch(() => Promise.reject(new TypeError("Failed to fetch")));
     assert.deepEqual(
-        await api.editExpense(SHEET_A, ts, payload, () => true),
+        await api.editExpense(SHEET_A, ts, "u", payload, () => true),
         { result: "unknown" },
     );
 });
@@ -942,13 +729,13 @@ test("api.editExpense respects canReplayWrite on 401/403 refresh", async () => {
             return jsonResponse({ success: false }, 401, "Unauthorized");
         }
         return jsonResponse(
-            { success: true, data: { timestamp: ts, isOperatorInvolved: true } },
+            { success: true, data: makeCanonicalRecord({ timestamp: ts }) },
             200,
         );
     });
     assert.deepEqual(
-        await api.editExpense(SHEET_A, ts, payload, () => true),
-        { result: "saved", isOperatorInvolved: true },
+        await api.editExpense(SHEET_A, ts, "u", payload, () => true),
+        { result: "saved", record: makeCanonicalRecord({ timestamp: ts }) },
     );
     assert.equal(editAttempts, 2);
 
@@ -962,7 +749,7 @@ test("api.editExpense respects canReplayWrite on 401/403 refresh", async () => {
         return jsonResponse({ success: false }, 401, "Unauthorized");
     });
     assert.deepEqual(
-        await api.editExpense(SHEET_A, ts, payload, () => false),
+        await api.editExpense(SHEET_A, ts, "u", payload, () => false),
         { result: "rejected" },
     );
     assert.equal(editAttempts, 1);
@@ -976,7 +763,7 @@ test("api.editExpense respects canReplayWrite on 401/403 refresh", async () => {
         return jsonResponse({ success: false }, 403, "Forbidden");
     });
     assert.deepEqual(
-        await api.editExpense(SHEET_A, ts, payload, () => true),
+        await api.editExpense(SHEET_A, ts, "u", payload, () => true),
         { result: "rejected" },
     );
     assert.equal(mockLocation.href, initialHref);
@@ -998,6 +785,7 @@ test("api.editExpense returns unknown and aborts after 20s timeout", async (t) =
     const promise = api.editExpense(
         SHEET_A,
         "ts-timeout",
+        "u",
         makeEditPayload(),
         () => true,
     );
@@ -1015,8 +803,15 @@ test("api.editExpense returns unknown and aborts after 20s timeout", async (t) =
 test("getExpenseDialogTitle returns Traditional Chinese option B titles", () => {
     assert.equal(getExpenseDialogTitle("add"), "新增支出");
     assert.equal(getExpenseDialogTitle("detail"), "支出詳情");
-    assert.equal(getExpenseDialogTitle("loading-edit"), "編輯支出");
     assert.equal(getExpenseDialogTitle("edit"), "編輯支出");
+});
+
+test("getExpenseFormSubmitFeedback shows the exact 409 conflict copy", () => {
+    assert.equal(EXPENSE_CONFLICT_MESSAGE, "資料已被其他人更新，已重新載入，請再確認後儲存。");
+    assert.deepEqual(getExpenseFormSubmitFeedback("edit", "conflict"), {
+        kind: "warning",
+        message: "資料已被其他人更新，已重新載入，請再確認後儲存。",
+    });
 });
 
 test("getExpenseFormSubmitFeedback distinguishes add vs edit rejected/unknown copy", () => {

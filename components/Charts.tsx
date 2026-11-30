@@ -11,6 +11,7 @@ import {
     Cell, // Import Cell for individual bar coloring
 } from "recharts";
 import { Expense } from "../src/types";
+import { getMyShare } from "../src/utils/expenseSplits";
 import { useAuthState } from "../src/stores/AuthStore";
 
 interface Props {
@@ -36,7 +37,7 @@ export const ExpenseBarChart: React.FC<Props> = ({ expenses }) => {
         }
 
         expenses.forEach((expense) => {
-            const userShare = expense.splitsJson[user.email];
+            const userShare = getMyShare(expense, user.email);
             if (userShare) {
                 if (categoryMap[expense.category]) {
                     categoryMap[expense.category] += userShare;

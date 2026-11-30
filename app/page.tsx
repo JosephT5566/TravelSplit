@@ -1,22 +1,18 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { Loader2 } from "lucide-react";
 import { ExpenseList } from "../components/ExpenseList";
 import { useExpenses } from "../src/stores/ExpensesStore";
 import { useAuthState } from "../src/stores/AuthStore";
 import { ExpenseForm } from "../components/ExpenseForm";
 import { AddExpenseRequest, Expense } from "../src/types";
 import ExpenseDetail from "@/components/ExpenseDetail";
-import { api } from "@/services/api";
 import { useAddExpense, useEditExpense } from "@/services/dataFetcher";
 import { useSelectedSheetId } from "@/src/hooks/useSelectedSheetId";
 import { useToast } from "@/components/ui/toast";
-import { Button } from "@/components/ui/button";
 import {
     Dialog,
     DialogContent,
-    DialogFooter,
     DialogHeader,
     DialogTitle,
     DialogDescription,
@@ -27,7 +23,6 @@ import {
     type ExpenseDialogMode,
     type ExpenseFormDraft,
 } from "@/src/utils/expenseEdit";
-import logger from "@/src/utils/logger";
 
 function ExpensePage({
     sheetId,
@@ -36,7 +31,7 @@ function ExpensePage({
     sheetId: string;
     userEmail: string;
 }) {
-    const { expenses, refreshExpenses, apiState } = useExpenses();
+    const { expenses, allExpenses, refreshExpenses, apiState } = useExpenses();
     const showToast = useToast();
     const [expense, setExpense] = useState<Expense | null>(null);
     const [dialogMode, setDialogMode] = useState<ExpenseDialogMode>("add");
@@ -49,28 +44,26 @@ function ExpensePage({
     } | null>(null);
     const addButtonRef = useRef<HTMLButtonElement>(null);
     const submitLock = useRef<"idle" | "saving" | "saved" | "unknown">("idle");
-    const editFetchAbortRef = useRef<AbortController | null>(null);
-    const editFetchIdRef = useRef(0);
     const {
         mutate: addExpense,
         reset: resetAddExpense,
         isPending: isAddPending,
         isError: isAddError,
         data: addResult,
-    } = useAddExpense(sheetId, userEmail);
+    } = useAddExpense(sheetId);
     const {
         mutate: editExpense,
         reset: resetEditExpense,
         isPending: isEditPending,
         isError: isEditError,
         data: editOutcome,
-    } = useEditExpense(sheetId, userEmail);
+    } = useEditExpense(sheetId);
     const isSaving = isAddPending || isEditPending;
     const addSubmitState = isAddPending
         ? "saving"
         : isAddError
           ? "unknown"
-          : addResult ?? "idle";
+          : addResult?.result ?? "idle";
     const editSubmitState = isEditPending
         ? "saving"
         : isEditError
@@ -78,14 +71,6 @@ function ExpensePage({
           : editOutcome?.result ?? "idle";
     const isFormMode = dialogMode === "add" || dialogMode === "edit";
     const isFormOpen = isDialogOpen && isFormMode;
-
-    useEffect(() => {
-        return () => {
-            editFetchAbortRef.current?.abort();
-            editFetchAbortRef.current = null;
-            editFetchIdRef.current += 1;
-        };
-    }, []);
 
     useEffect(() => {
         const viewport = window.visualViewport;
@@ -113,15 +98,8 @@ function ExpensePage({
         };
     }, [isFormOpen]);
 
-    const cancelPendingEditFetch = () => {
-        editFetchAbortRef.current?.abort();
-        editFetchAbortRef.current = null;
-        editFetchIdRef.current += 1;
-    };
-
     const openExpenseForm = (nextExpense?: Expense) => {
         if (submitLock.current === "saving") return;
-        cancelPendingEditFetch();
         submitLock.current = "idle";
         resetAddExpense();
         resetEditExpense();
@@ -133,59 +111,37 @@ function ExpensePage({
 
     const closeExpenseForm = () => {
         if (submitLock.current === "saving") return;
-        cancelPendingEditFetch();
         setIsDialogOpen(false);
     };
 
-    const startEditExpense = async () => {
+    const startEditExpense = () => {
         if (!expense || submitLock.current === "saving") return;
-        cancelPendingEditFetch();
-        const controller = new AbortController();
-        editFetchAbortRef.current = controller;
-        const requestId = editFetchIdRef.current;
-
-        submitLock.current = "idle";
-        resetEditExpense();
-        setEditDraft(null);
-        setDialogMode("loading-edit");
-
-        try {
-            const record = await api.getExpense(
-                sheetId,
-                expense.timestamp,
-                controller.signal,
-            );
-            if (
-                controller.signal.aborted ||
-                editFetchIdRef.current !== requestId
-            ) {
-                return;
-            }
-            setEditDraft(mapExpenseRecordToFormDraft(record));
-            setDialogMode("edit");
-        } catch (error) {
-            if (
-                controller.signal.aborted ||
-                editFetchIdRef.current !== requestId
-            ) {
-                return;
-            }
-            logger.error("Could not load expense for editing.", error);
-            setDialogMode("detail");
+        // The cached list already holds the full canonical record.
+        const record = allExpenses.find(
+            (candidate) => candidate.timestamp === expense.timestamp,
+        );
+        if (!record) {
             showToast({
                 kind: "error",
-                message: "無法載入支出資料，請重試。",
+                message: "找不到這筆支出的最新資料，已重新整理，請再試一次。",
             });
-        } finally {
-            if (editFetchAbortRef.current === controller) {
-                editFetchAbortRef.current = null;
-            }
+            void refreshExpenses();
+            return;
         }
+        submitLock.current = "idle";
+        resetEditExpense();
+        setExpense(record);
+        setEditDraft(mapExpenseRecordToFormDraft(record));
+        setDialogMode("edit");
     };
 
-    const cancelEditLoading = () => {
-        cancelPendingEditFetch();
-        setDialogMode("detail");
+    const applyConflict = (current: Expense | null) => {
+        if (current) {
+            setExpense(current);
+            setEditDraft(mapExpenseRecordToFormDraft(current));
+            return;
+        }
+        void refreshExpenses();
     };
 
     const cancelEditForm = () => {
@@ -201,14 +157,18 @@ function ExpensePage({
 
         submitLock.current = "saving";
         addExpense(request, {
-            onSuccess: (result) => {
+            onSuccess: ({ result }) => {
                 if (result === "saved") {
                     setIsDialogOpen(false);
                     showToast({ kind: "success", message: "已新增支出" });
                 }
             },
-            onSettled: (result) => {
-                submitLock.current = result === "rejected" ? "idle" : result ?? "unknown";
+            onSettled: (outcome) => {
+                const result = outcome?.result;
+                submitLock.current =
+                    result === "rejected" || result === "conflict"
+                        ? "idle"
+                        : result ?? "unknown";
             },
         });
     };
@@ -218,18 +178,23 @@ function ExpensePage({
 
         submitLock.current = "saving";
         editExpense(
-            { timestamp: expense.timestamp, payload },
+            { timestamp: expense.timestamp, updatedAt: expense.updatedAt, payload },
             {
                 onSuccess: (outcome) => {
                     if (outcome.result === "saved") {
                         setIsDialogOpen(false);
                         showToast({ kind: "success", message: "已更新支出" });
+                    } else if (outcome.result === "conflict") {
+                        // Keep the form open on the server's version; the next save uses its updatedAt.
+                        applyConflict(outcome.current);
                     }
                 },
                 onSettled: (outcome) => {
                     const result = outcome?.result;
                     submitLock.current =
-                        result === "rejected" ? "idle" : result ?? "unknown";
+                        result === "rejected" || result === "conflict"
+                            ? "idle"
+                            : result ?? "unknown";
                 },
             },
         );
@@ -240,9 +205,7 @@ function ExpensePage({
             ? "填寫下列表單以新增支出。"
             : dialogMode === "detail"
               ? "查看此筆支出的詳細資訊。"
-              : dialogMode === "loading-edit"
-                ? "正在載入支出資料以進行編輯。"
-                : "修改此筆支出的內容與分攤方式。";
+              : "修改此筆支出的內容與分攤方式。";
 
     const renderContent = () => {
         if (dialogMode === "add") {
@@ -258,36 +221,6 @@ function ExpensePage({
                     selectedDate={currentDate}
                     keyboardOpen={keyboardViewport !== null}
                 />
-            );
-        }
-
-        if (dialogMode === "loading-edit") {
-            return (
-                <>
-                    <div
-                        role="status"
-                        aria-live="polite"
-                        className="flex min-h-40 flex-col items-center justify-center gap-3 py-8 text-text-muted"
-                    >
-                        <Loader2
-                            aria-hidden="true"
-                            className="size-6 animate-spin text-primary"
-                        />
-                        <p className="text-sm font-medium text-text-main">
-                            載入支出中…
-                        </p>
-                    </div>
-                    <DialogFooter className="m-0 shrink-0 flex-row justify-end rounded-none bg-surface px-4 py-3">
-                        <Button
-                            type="button"
-                            variant="outline"
-                            className="h-11 min-h-[44px] min-w-[44px] px-4"
-                            onClick={cancelEditLoading}
-                        >
-                            取消
-                        </Button>
-                    </DialogFooter>
-                </>
             );
         }
 
@@ -314,9 +247,7 @@ function ExpensePage({
             <ExpenseDetail
                 expense={expense}
                 onCancel={closeExpenseForm}
-                onEdit={() => {
-                    void startEditExpense();
-                }}
+                onEdit={startEditExpense}
             />
         );
     };

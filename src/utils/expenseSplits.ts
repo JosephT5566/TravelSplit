@@ -147,3 +147,45 @@ export function evaluateExpenseSplit({
 
     return { kind: "valid", summary, splits: allocateCents(totalCents, weights) };
 }
+
+type ShareSource = {
+    payer: string;
+    calculation: ExpenseCalculation | null | undefined;
+};
+
+/**
+ * TWD share per member email, derived only from the record's `calculation`
+ * (the canonical source; spreadsheet share columns are never read).
+ * Returns an empty object when the calculation cannot be evaluated.
+ */
+export function getExpenseShares(expense: ShareSource): Record<string, number> {
+    const calculation = expense.calculation;
+    if (!calculation || typeof calculation !== "object" || !calculation.method) {
+        return {};
+    }
+    const result = evaluateExpenseSplit({
+        amount: String(calculation.amount ?? ""),
+        exchangeRate: String(calculation.exchangeRate ?? ""),
+        method: calculation.method,
+    });
+    return result.kind === "valid" ? result.splits : {};
+}
+
+export function getMyShare(expense: ShareSource, email: string): number {
+    return getExpenseShares(expense)[email] ?? 0;
+}
+
+/** The user paid for the expense or has a positive share in it. */
+export function isExpenseInvolved(expense: ShareSource, email: string): boolean {
+    if (!email) return false;
+    if (expense.payer === email) return true;
+    return (getExpenseShares(expense)[email] ?? 0) > 0;
+}
+
+export function filterInvolvedExpenses<T extends ShareSource>(
+    expenses: readonly T[] | null | undefined,
+    email: string | null | undefined,
+): T[] {
+    if (!Array.isArray(expenses) || !email) return [];
+    return expenses.filter((expense) => isExpenseInvolved(expense, email));
+}

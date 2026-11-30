@@ -2,6 +2,7 @@ import React, { useRef, useMemo } from "react";
 import { format, addDays, isToday, isSameDay } from "date-fns";
 import { ArrowLeft, ArrowRight } from "lucide-react";
 import { Expense } from "../src/types";
+import { getMyShare } from "../src/utils/expenseSplits";
 import { useConfig } from "../src/stores/ConfigStore";
 
 interface DateNavigatorProps {
@@ -36,7 +37,7 @@ export const DateNavigator: React.FC<DateNavigatorProps> = ({
 
         return dailyExpenses.reduce((acc, curr) => {
             if (!user) return acc;
-            const amount = curr.splitsJson[user.email] || 0;
+            const amount = getMyShare(curr, user.email);
             return acc + amount;
         }, 0);
     }, [expenses, currentDate, user]);
