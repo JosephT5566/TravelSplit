@@ -1,13 +1,11 @@
 import type {
     AddExpenseRequest,
-    CanonicalExpenseRecord,
-    EditExpenseWriteResult,
+    DeleteExpenseOutcome,
     Expense,
+    ExpenseWriteOutcome,
     SheetConfig,
     User,
-    RawExpense,
     ExpenseWriteResult,
-    DeleteExpenseResponse,
     TodoItem,
 } from "../src/types";
 import logger from "@/src/utils/logger";
@@ -226,44 +224,65 @@ function classifyExpenseWriteBody(
     return "unknown";
 }
 
-async function readExpenseWriteResult(
-    response: Response,
-): Promise<ExpenseWriteResult> {
-    if (response.status === 401 || response.status === 403) {
-        return "rejected";
+export function isExpenseRecord(value: unknown): value is Expense {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+        return false;
     }
-
-    const body: unknown = await response.json();
-    return classifyExpenseWriteBody(response, body);
+    const record = value as Partial<Expense>;
+    return (
+        typeof record.timestamp === "string" &&
+        record.timestamp.trim() !== "" &&
+        typeof record.payer === "string" &&
+        typeof record.updatedAt === "string" &&
+        typeof record.calculation === "object" &&
+        record.calculation !== null
+    );
 }
 
-async function readEditExpenseWriteResult(
+function readBodyData(body: unknown): unknown {
+    return typeof body === "object" && body !== null && "data" in body
+        ? (body as { data?: unknown }).data
+        : undefined;
+}
+
+function readConflictCurrent(body: unknown): Expense | null {
+    const data = readBodyData(body);
+    const current =
+        typeof data === "object" && data !== null && "current" in data
+            ? (data as { current?: unknown }).current
+            : undefined;
+    return isExpenseRecord(current) ? current : null;
+}
+
+function isConflictBody(response: Response, body: unknown): boolean {
+    return (
+        response.status === 409 &&
+        typeof body === "object" &&
+        body !== null &&
+        (body as { success?: unknown }).success === false
+    );
+}
+
+export async function readExpenseWriteOutcome(
     response: Response,
-): Promise<EditExpenseWriteResult> {
+): Promise<ExpenseWriteOutcome> {
     if (response.status === 401 || response.status === 403) {
         return { result: "rejected" };
     }
 
     const body: unknown = await response.json();
+    if (isConflictBody(response, body)) {
+        return { result: "conflict", current: readConflictCurrent(body) };
+    }
     const result = classifyExpenseWriteBody(response, body);
     if (result !== "saved") {
         return { result };
     }
-
-    const data =
-        typeof body === "object" && body !== null && "data" in body
-            ? (body as { data?: unknown }).data
-            : undefined;
-    const rawInvolved =
-        typeof data === "object" &&
-        data !== null &&
-        "isOperatorInvolved" in data
-            ? (data as { isOperatorInvolved?: unknown }).isOperatorInvolved
-            : undefined;
-    const isOperatorInvolved =
-        typeof rawInvolved === "boolean" ? rawInvolved : true;
-
-    return { result: "saved", isOperatorInvolved };
+    const record = readBodyData(body);
+    // A success without a canonical record cannot update the cache safely.
+    return isExpenseRecord(record)
+        ? { result: "saved", record }
+        : { result: "unknown" };
 }
 
 // Special handler for /me which might not be wrapped in the GCF response format
@@ -433,58 +452,42 @@ function assertOnlineForTodoWrite() {
     }
 }
 
-const TWD_TOTAL_COLUMN = "金額（台幣）";
-const LEGACY_TWD_TOTAL_COLUMN = "台幣總額";
+const EXPENSE_WRITE_TIMEOUT_MS = 20_000;
 
-function readExpenseNumber(raw: string | number | null | undefined) {
-    if (raw == null || (typeof raw === "string" && !raw.trim())) return undefined;
-    const value = Number(raw);
-    return Number.isFinite(value) ? value : undefined;
-}
-
-function mapRawExpenseToExpense(
-    raw: RawExpense,
-    currentUserEmail: string,
-    users: Record<string, string>,
-): Expense {
-    const amount = readExpenseNumber(raw["金額"]);
-    const rate = readExpenseNumber(raw["匯率"]);
-    const personalShare = readExpenseNumber(raw["個人小記"]);
-    const hasFormulaSplit = Boolean(raw["分攤設定"]);
-    const twdTotal = raw[TWD_TOTAL_COLUMN] ?? raw[LEGACY_TWD_TOTAL_COLUMN];
-    if (
-        hasFormulaSplit &&
-        (readExpenseNumber(twdTotal) === undefined ||
-            readExpenseNumber(raw["分攤差額"]) === undefined ||
-            personalShare === undefined)
-    ) {
-        throw new Error("試算表有無法計算的支出。請檢查付款人分頁的金額與匯率。");
+async function sendExpenseWrite(
+    url: string,
+    method: "POST" | "PATCH",
+    body: unknown,
+    canReplayWrite: () => boolean,
+): Promise<ExpenseWriteOutcome> {
+    const controller = new AbortController();
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<ExpenseWriteOutcome>((resolve) => {
+        timeout = setTimeout(() => {
+            resolve({ result: "unknown" });
+            controller.abort();
+        }, EXPENSE_WRITE_TIMEOUT_MS);
+    });
+    try {
+        const writeResult = apiFetch(
+            url,
+            {
+                method,
+                credentials: "include",
+                redirect: "error",
+                signal: controller.signal,
+                body: JSON.stringify(body),
+                headers: { "Content-Type": "application/json" },
+            },
+            { canReplayWrite },
+        ).then(readExpenseWriteOutcome);
+        writeResult.catch(() => {});
+        return await Promise.race([writeResult, deadline]);
+    } catch {
+        return { result: "unknown" };
+    } finally {
+        clearTimeout(timeout);
     }
-
-    const splitsJson: Record<string, number> = {
-        [currentUserEmail]: personalShare ?? 0,
-    };
-    const reservedColumns = new Set([
-        "時間戳記", "日期", "星期", "類別", "品項", "金額", "貨幣", "匯率", "付款人",
-        "個人小記", "已結算", TWD_TOTAL_COLUMN, LEGACY_TWD_TOTAL_COLUMN, "分攤差額", "分攤設定",
-    ]);
-    for (const [email, name] of Object.entries(users)) {
-        if (reservedColumns.has(name)) continue;
-        const share = readExpenseNumber(raw[name]);
-        if (share !== undefined) splitsJson[email] = share;
-    }
-
-    return {
-        timestamp: raw["時間戳記"],
-        date: raw["日期"],
-        itemName: raw["品項"],
-        category: raw["類別"],
-        payer: raw["付款人"],
-        amount: amount ?? NaN,
-        currency: raw["貨幣"],
-        exchangeRate: rate || 1,
-        splitsJson,
-    };
 }
 
 export const api = {
@@ -503,86 +506,28 @@ export const api = {
         expense: AddExpenseRequest,
         sheetId: string,
         canReplayWrite: () => boolean,
-    ): Promise<ExpenseWriteResult> {
+    ): Promise<ExpenseWriteOutcome> {
         let url: string;
         try {
             url = getGcfUrl("/add", sheetId);
         } catch (error) {
             logger.error("Could not construct the add expense URL.", error);
-            return "rejected";
+            return { result: "rejected" };
         }
-
-        const controller = new AbortController();
-        let timeout: ReturnType<typeof setTimeout> | undefined;
-        const deadline = new Promise<ExpenseWriteResult>((resolve) => {
-            timeout = setTimeout(() => {
-                resolve("unknown");
-                controller.abort();
-            }, 20_000);
-        });
-        try {
-            const writeResult = apiFetch(
-                url,
-                {
-                    method: "POST",
-                    credentials: "include",
-                    redirect: "error",
-                    signal: controller.signal,
-                    body: JSON.stringify({ payload: expense }),
-                    headers: { "Content-Type": "application/json" },
-                },
-                { canReplayWrite },
-            ).then(readExpenseWriteResult);
-            return await Promise.race([writeResult, deadline]);
-        } catch {
-            return "unknown";
-        } finally {
-            clearTimeout(timeout);
-        }
-    },
-
-    async getExpense(
-        sheetId: string,
-        timestamp: string,
-        signal?: AbortSignal,
-    ): Promise<CanonicalExpenseRecord> {
-        const trimmedTimestamp =
-            typeof timestamp === "string" ? timestamp.trim() : "";
-        if (!trimmedTimestamp) {
-            throw new Error("Missing expense timestamp.");
-        }
-        const trimmedSheetId =
-            typeof sheetId === "string" ? sheetId.trim() : "";
-        const url = new URL(getGcfUrl("/expense", trimmedSheetId));
-        url.searchParams.append("timestamp", trimmedTimestamp);
-
-        const response = await apiFetch(url.toString(), {
-            method: "GET",
-            credentials: "include",
-            ...(signal ? { signal } : {}),
-        });
-
-        const data = await processGcfResponse<unknown>(response);
-        if (typeof data !== "object" || data === null || Array.isArray(data)) {
-            throw new Error("Invalid expense response: expected an object.");
-        }
-        const record = data as Partial<CanonicalExpenseRecord>;
-        if (typeof record.timestamp !== "string" || !record.timestamp.trim()) {
-            throw new Error("Invalid expense response: missing timestamp.");
-        }
-        return record as CanonicalExpenseRecord;
+        return sendExpenseWrite(url, "POST", { payload: expense }, canReplayWrite);
     },
 
     async editExpense(
         sheetId: string,
         timestamp: string,
+        updatedAt: string,
         payload: AddExpenseRequest,
         canReplayWrite: () => boolean,
-    ): Promise<EditExpenseWriteResult> {
+    ): Promise<ExpenseWriteOutcome> {
         const trimmedTimestamp =
             typeof timestamp === "string" ? timestamp.trim() : "";
-        if (!trimmedTimestamp) {
-            logger.error("Could not edit expense: missing timestamp.");
+        if (!trimmedTimestamp || typeof updatedAt !== "string" || !updatedAt) {
+            logger.error("Could not edit expense: missing timestamp or updatedAt.");
             return { result: "rejected" };
         }
         let url: string;
@@ -594,76 +539,60 @@ export const api = {
             logger.error("Could not construct the edit expense URL.", error);
             return { result: "rejected" };
         }
-
-        const controller = new AbortController();
-        let timeout: ReturnType<typeof setTimeout> | undefined;
-        const deadline = new Promise<EditExpenseWriteResult>((resolve) => {
-            timeout = setTimeout(() => {
-                resolve({ result: "unknown" });
-                controller.abort();
-            }, 20_000);
-        });
-        try {
-            const writeResult = apiFetch(
-                url,
-                {
-                    method: "PATCH",
-                    credentials: "include",
-                    redirect: "error",
-                    signal: controller.signal,
-                    body: JSON.stringify({
-                        timestamp: trimmedTimestamp,
-                        payload,
-                    }),
-                    headers: { "Content-Type": "application/json" },
-                },
-                { canReplayWrite },
-            ).then(readEditExpenseWriteResult);
-            writeResult.catch(() => {});
-            return await Promise.race([writeResult, deadline]);
-        } catch {
-            return { result: "unknown" };
-        } finally {
-            clearTimeout(timeout);
-        }
-    },
-
-    async getExpenses(
-        userEmail: string,
-        users: Record<string, string>,
-        sheetId: string,
-        signal: AbortSignal,
-    ): Promise<Expense[]> {
-        logger.log("🚀 getExpenses called for: ", userEmail);
-        const url = new URL(getGcfUrl("/data", sheetId));
-        url.searchParams.append("email", userEmail);
-
-        const response = await apiFetch(url.toString(), {
-            method: "GET",
-            credentials: "include",
-            signal,
-        });
-
-        // The API now returns a raw format that needs conversion.
-        const rawExpenses = await processGcfResponse<RawExpense[]>(response);
-        return rawExpenses.map((raw) =>
-            mapRawExpenseToExpense(raw, userEmail, users),
+        return sendExpenseWrite(
+            url,
+            "PATCH",
+            { timestamp: trimmedTimestamp, updatedAt, payload },
+            canReplayWrite,
         );
     },
 
-    async deleteExpenses(timestamp: string): Promise<DeleteExpenseResponse> {
-        logger.log("🚀 deleteExpenses called for: ", timestamp);
-        const url = new URL(getGcfUrl("/delete"));
+    async getExpenses(sheetId: string, signal?: AbortSignal): Promise<Expense[]> {
+        const url = getGcfUrl("/expenses", sheetId);
+        const response = await apiFetch(url, {
+            method: "GET",
+            credentials: "include",
+            ...(signal ? { signal } : {}),
+        });
 
-        const response = await apiFetch(url.toString(), {
+        const data = await processGcfResponse<unknown>(response);
+        if (!Array.isArray(data) || !data.every(isExpenseRecord)) {
+            throw new Error("Invalid expenses response.");
+        }
+        return data;
+    },
+
+    async deleteExpense(
+        sheetId: string,
+        timestamp: string,
+        updatedAt: string,
+    ): Promise<DeleteExpenseOutcome> {
+        logger.log("🚀 deleteExpense called for: ", timestamp);
+        const url = getGcfUrl("/delete", sheetId);
+
+        const response = await apiFetch(url, {
             method: "DELETE",
             credentials: "include",
-            body: JSON.stringify({ timestamp: timestamp }),
+            body: JSON.stringify({ timestamp, updatedAt }),
             headers: {
                 "Content-Type": "application/json",
             },
         });
-        return processGcfResponse<DeleteExpenseResponse>(response);
+        if (response.status === 409) {
+            const body: unknown = await response.json().catch(() => null);
+            return { result: "conflict", current: readConflictCurrent(body) };
+        }
+        const data = await processGcfResponse<{
+            deletedTimestamp?: unknown;
+            deletedCount?: unknown;
+        }>(response);
+        if (
+            data?.deletedTimestamp !== timestamp ||
+            !(typeof data.deletedCount === "number" && data.deletedCount > 0)
+        ) {
+            throw new Error("Delete response did not confirm the requested expense.");
+        }
+        return { result: "deleted", timestamp };
     },
 
     async getCurrentUser(): Promise<User> {

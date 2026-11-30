@@ -13,12 +13,13 @@ import {
     Users as UsersIcon,
     type LucideIcon,
     ArrowRight,
+    StickyNote,
 } from "lucide-react";
 import { useAuthState } from "../src/stores/AuthStore";
 import { useConfig } from "../src/stores/ConfigStore";
 import { DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import logger from "@/src/utils/logger";
+import { getExpenseShares } from "@/src/utils/expenseSplits";
 
 interface InfoGroupProps {
     icon: LucideIcon;
@@ -64,24 +65,24 @@ const ExpenseDetail: React.FC<Props> = ({ expense, onCancel, onEdit }) => {
     }
     const { users } = config;
 
-    const { amount, currency, itemName, category, date, payer, splitsJson } =
+    const { amount, currency, itemName, category, date, payer, note } =
         expense;
 
-    const myCost = splitsJson[currentUser.email] || 0;
-    logger.log("ExpenseDetail splitsJson:", splitsJson, currentUser.email);
-    const payerEmail =
-        Object.keys(users).find((email) => users[email] === payer) || "Unknown";
+    const shares = getExpenseShares(expense);
+    const myCost = shares[currentUser.email] || 0;
+    const payerEmail = payer;
+    const payerName = expense.payerName || users[payer] || payer;
     const themeColor = "red";
 
     const renderSplits = () => {
-        if (!splitsJson || Object.keys(splitsJson).length === 0) {
+        if (Object.keys(shares).length === 0) {
             return <p>No split details available.</p>;
         }
 
         const isPayerMe = payerEmail === currentUser.email;
 
         if (isPayerMe) {
-            const othersInvolved = Object.entries(splitsJson)
+            const othersInvolved = Object.entries(shares)
                 .filter(([email]) => email !== currentUser.email)
                 .filter(([, cost]) => cost > 0);
 
@@ -120,7 +121,7 @@ const ExpenseDetail: React.FC<Props> = ({ expense, onCancel, onEdit }) => {
                         <div className="flex items-center gap-2">
                             <span className="font-semibold">我</span>
                             <span className="text-sm text-text-muted">給</span>
-                            <span className="font-semibold">{payer}</span>
+                            <span className="font-semibold">{payerName}</span>
                         </div>
                         <span
                             className={`font-semibold text-${themeColor}-500`}
@@ -166,11 +167,16 @@ const ExpenseDetail: React.FC<Props> = ({ expense, onCancel, onEdit }) => {
                         {format(new Date(date), "yyyy-MM-dd")}
                     </InfoGroup>
                     <InfoGroup icon={UserIcon} label="付款人">
-                        {payer}
+                        {payerName}
                     </InfoGroup>
                     <InfoGroup icon={UsersIcon} label="分攤細節">
                         {renderSplits()}
                     </InfoGroup>
+                    {(note ?? "").trim() !== "" && (
+                        <InfoGroup icon={StickyNote} label="備註">
+                            <span className="whitespace-pre-wrap">{note}</span>
+                        </InfoGroup>
+                    )}
                 </div>
             </div>
             <DialogFooter className="m-0 shrink-0 flex-row justify-end rounded-none bg-surface px-4 py-3">

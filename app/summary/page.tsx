@@ -7,6 +7,7 @@ import { useExpenses } from "../../src/stores/ExpensesStore";
 import { useConfig } from "../../src/stores/ConfigStore";
 import { useAuthState } from "../../src/stores/AuthStore";
 import { calculateSettlements } from "@/src/utils/settlements";
+import { getMyShare } from "@/src/utils/expenseSplits";
 
 const SummaryPage: React.FC = () => {
     const { expenses, apiState, refreshExpenses } = useExpenses();
@@ -18,7 +19,7 @@ const SummaryPage: React.FC = () => {
         if (!user) {
             return acc;
         }
-        return acc + Number(curr.splitsJson?.[user.email]);
+        return acc + getMyShare(curr, user.email);
     }, 0);
 
     const settlements = useMemo(() => {

@@ -3,7 +3,12 @@ import {
     persistQueryClientSave,
     type Persister,
 } from "@tanstack/react-query-persist-client";
-import { EXPENSES_KEY, TODOS_KEY, USER_STORAGE_KEY } from "./cacheKeys";
+import {
+    EXPENSES_KEY,
+    LEGACY_EXPENSES_KEY,
+    TODOS_KEY,
+    USER_STORAGE_KEY,
+} from "./cacheKeys";
 import { createIDBPersister } from "./persister";
 import logger from "@/src/utils/logger";
 
@@ -23,6 +28,7 @@ export function clearUserQueryCaches(
     persister: Persister = createIDBPersister(),
 ) {
     client.removeQueries({ queryKey: [EXPENSES_KEY] });
+    client.removeQueries({ queryKey: [LEGACY_EXPENSES_KEY] });
     client.removeQueries({ queryKey: [TODOS_KEY] });
     void persistQueryClientSave({
         queryClient: client,

@@ -2,6 +2,8 @@
 
 import React, { createContext, useContext, useCallback, useMemo } from "react";
 import { useExpensesQuery } from "../../services/dataFetcher";
+import { useAuthState } from "./AuthStore";
+import { filterInvolvedExpenses } from "../utils/expenseSplits";
 import { Expense, ApiState } from "../types";
 import {
     clearUserQueryCaches,
@@ -9,7 +11,10 @@ import {
 } from "../../services/queryClient";
 
 interface ExpensesContextValue {
+    /** Only the expenses the current user paid for or shares in. */
     expenses: Expense[];
+    /** Every canonical record in the trip (the cached source). */
+    allExpenses: Expense[];
     apiState: ApiState;
     refreshExpenses: (options?: { force?: boolean }) => Promise<void>;
 }
@@ -30,6 +35,12 @@ export function ExpensesProvider({ children }: { children: React.ReactNode }) {
         error,
         refetch,
     } = useExpensesQuery();
+    const { user } = useAuthState();
+    const userEmail = user?.email;
+    const involvedExpenses = useMemo(
+        () => filterInvolvedExpenses(expenses, userEmail),
+        [expenses, userEmail],
+    );
 
     const apiState: ApiState = useMemo(
         () => ({
@@ -48,11 +59,12 @@ export function ExpensesProvider({ children }: { children: React.ReactNode }) {
 
     const value = useMemo(
         () => ({
-            expenses: expenses || [],
+            expenses: involvedExpenses,
+            allExpenses: expenses || [],
             apiState,
             refreshExpenses,
         }),
-        [expenses, apiState, refreshExpenses]
+        [involvedExpenses, expenses, apiState, refreshExpenses]
     );
 
     return (

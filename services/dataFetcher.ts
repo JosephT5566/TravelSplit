@@ -4,19 +4,25 @@ import {
     Expense,
     SheetConfig,
     AddExpenseRequest,
+    DeleteExpenseOutcome,
     EditExpenseInput,
-    EditExpenseWriteResult,
-    ExpenseWriteResult,
-    DeleteExpenseResponse,
+    ExpenseWriteOutcome,
     TodoItem,
 } from "../src/types";
 import { api } from "./api";
 import { useAuthState } from "../src/stores/AuthStore";
-import { useConfig } from "../src/stores/ConfigStore";
-import { EXPENSES_KEY, SHEET_CONFIG_KEY } from "./cacheKeys";
+import {
+    EXPENSES_KEY,
+    EXPENSES_STALE_TIME_MS,
+    SHEET_CONFIG_KEY,
+} from "./cacheKeys";
 import { createTodosQueryOptions } from "./todoCache";
 import logger from "@/src/utils/logger";
-import { applyEditSuccessToExpenses } from "@/src/utils/expenseEdit";
+import {
+    removeExpenseFromList,
+    upsertExpenseInList,
+} from "@/src/utils/expenseEdit";
+import type { QueryClient } from "@tanstack/react-query";
 import {
     getActiveSheetIdOrNull,
     isSheetSelectionRequired,
@@ -38,37 +44,61 @@ export const useGetSheetConfig = () => {
 };
 
 // Expenses hooks
+export const getExpensesQueryKey = (sheetId: string | null | undefined) =>
+    [EXPENSES_KEY, sheetId] as const;
+
 export const useExpensesQuery = () => {
     const { user, isSignedIn } = useAuthState();
-    const { sheetConfig, isInitialized } = useConfig();
     const selectedSheetId = useSelectedSheetId();
 
     return useQuery<Expense[], Error>({
-        queryKey: [EXPENSES_KEY, selectedSheetId, user?.email],
+        queryKey: getExpensesQueryKey(selectedSheetId),
         queryFn: ({ signal }) => {
-            if (!selectedSheetId || !user?.email || !sheetConfig?.users) {
+            if (!selectedSheetId) {
                 return Promise.resolve([]);
             }
-            return api.getExpenses(
-                user.email,
-                sheetConfig.users,
-                selectedSheetId,
-                signal,
-            );
+            return api.getExpenses(selectedSheetId, signal);
         },
-        enabled:
-            isSignedIn &&
-            !!selectedSheetId &&
-            !!user?.email &&
-            // The fallback config has no member names to map split columns.
-            isInitialized &&
-            !!sheetConfig?.users,
+        enabled: isSignedIn && !!selectedSheetId && !!user?.email,
+        staleTime: EXPENSES_STALE_TIME_MS,
         retry: 3,
     });
 };
 
-export const useAddExpense = (sheetId: string, userEmail: string) => {
-    const queryClient = useQueryClient();
+/** Apply a write outcome to the trip's cached canonical list, then refetch in the background. */
+export function applyExpenseOutcomeToCache(
+    queryClient: QueryClient,
+    sheetId: string,
+    outcome:
+        | ExpenseWriteOutcome
+        | DeleteExpenseOutcome
+        | { result: "deleted"; timestamp: string },
+) {
+    const queryKey = getExpensesQueryKey(sheetId);
+    if (outcome.result === "saved") {
+        queryClient.setQueryData<Expense[]>(queryKey, (old) =>
+            upsertExpenseInList(old, outcome.record),
+        );
+    } else if (outcome.result === "deleted") {
+        queryClient.setQueryData<Expense[]>(queryKey, (old) =>
+            removeExpenseFromList(old, outcome.timestamp),
+        );
+    } else if (outcome.result === "conflict") {
+        const { current } = outcome;
+        if (current) {
+            queryClient.setQueryData<Expense[]>(queryKey, (old) =>
+                upsertExpenseInList(old, current),
+            );
+        }
+    } else {
+        return;
+    }
+    void queryClient
+        .invalidateQueries({ queryKey, exact: true })
+        .catch((error) => logger.error("Could not refresh expenses.", error));
+}
+
+function useIsActiveRef() {
     const isActive = useRef(false);
     useLayoutEffect(() => {
         isActive.current = true;
@@ -76,108 +106,56 @@ export const useAddExpense = (sheetId: string, userEmail: string) => {
             isActive.current = false;
         };
     }, []);
+    return isActive;
+}
 
-    return useMutation<ExpenseWriteResult, Error, AddExpenseRequest>({
+export const useAddExpense = (sheetId: string) => {
+    const queryClient = useQueryClient();
+    const isActive = useIsActiveRef();
+
+    return useMutation<ExpenseWriteOutcome, Error, AddExpenseRequest>({
         mutationFn: (expense) =>
             api.addExpense(expense, sheetId, () =>
                 isActive.current && getActiveSheetIdOrNull() === sheetId,
             ),
         networkMode: "always",
         retry: false,
-        onSuccess: (result) => {
-            if (result !== "saved") return;
-
-            // /data is authoritative for which expenses this user can see.
-            const filter = {
-                queryKey: [EXPENSES_KEY, sheetId, userEmail],
-                exact: true,
-            };
-            void queryClient.cancelQueries(filter)
-                .then(() => queryClient.invalidateQueries(filter))
-                .catch((error) => logger.error("Could not refresh saved expenses.", error));
-        },
+        onSuccess: (outcome) => applyExpenseOutcomeToCache(queryClient, sheetId, outcome),
     });
 };
 
-export const useEditExpense = (sheetId: string, userEmail: string) => {
+export const useEditExpense = (sheetId: string) => {
     const queryClient = useQueryClient();
-    const isActive = useRef(false);
-    useLayoutEffect(() => {
-        isActive.current = true;
-        return () => {
-            isActive.current = false;
-        };
-    }, []);
+    const isActive = useIsActiveRef();
 
-    return useMutation<EditExpenseWriteResult, Error, EditExpenseInput>({
-        mutationFn: ({ timestamp, payload }) =>
+    return useMutation<ExpenseWriteOutcome, Error, EditExpenseInput>({
+        mutationFn: ({ timestamp, updatedAt, payload }) =>
             api.editExpense(
                 sheetId,
                 timestamp,
+                updatedAt,
                 payload,
                 () => isActive.current && getActiveSheetIdOrNull() === sheetId,
             ),
         networkMode: "always",
         retry: false,
-        onSuccess: (outcome, { timestamp }) => {
-            if (outcome.result !== "saved") return;
-
-            const queryKey = [EXPENSES_KEY, sheetId, userEmail];
-            if (outcome.isOperatorInvolved === false) {
-                queryClient.setQueryData<Expense[]>(queryKey, (old) =>
-                    applyEditSuccessToExpenses(old, {
-                        timestamp,
-                        isOperatorInvolved: false,
-                    }),
-                );
-            }
-
-            // /data is authoritative for which expenses this user can see.
-            const filter = {
-                queryKey,
-                exact: true,
-            };
-            void queryClient
-                .cancelQueries(filter)
-                .then(() => queryClient.invalidateQueries(filter))
-                .catch((error) =>
-                    logger.error("Could not refresh edited expenses.", error),
-                );
-        },
+        onSuccess: (outcome) => applyExpenseOutcomeToCache(queryClient, sheetId, outcome),
     });
 };
 
 export const useDeleteExpense = () => {
     const queryClient = useQueryClient();
-    const { user } = useAuthState();
 
-    return useMutation<DeleteExpenseResponse, Error, string>({
-        mutationFn: async (timestamp) => {
-            const response = await api.deleteExpenses(timestamp);
-            if (response?.deletedTimestamp !== timestamp || !(response.deletedCount > 0)) {
-                throw new Error("Delete response did not confirm the requested expense.");
-            }
-            return response;
-        },
-        onSuccess: (response) => {
-            logger.log("Deleted expense response:", response);
-            const { deletedTimestamp } = response;
-            const queryKey = [
-                EXPENSES_KEY,
-                getActiveSheetIdOrNull(),
-                user?.email,
-            ];
-            queryClient.setQueryData<Expense[]>(
-                queryKey,
-                (old) => {
-                    if (!Array.isArray(old)) {
-                        return old;
-                    }
-                    return old.filter(
-                        (expense) => expense.timestamp !== deletedTimestamp
-                    );
-                }
-            );
+    return useMutation<
+        DeleteExpenseOutcome,
+        Error,
+        { sheetId: string; timestamp: string; updatedAt: string }
+    >({
+        mutationFn: ({ sheetId, timestamp, updatedAt }) =>
+            api.deleteExpense(sheetId, timestamp, updatedAt),
+        onSuccess: (outcome, { sheetId }) => {
+            logger.log("Deleted expense outcome:", outcome);
+            applyExpenseOutcomeToCache(queryClient, sheetId, outcome);
         },
     });
 };

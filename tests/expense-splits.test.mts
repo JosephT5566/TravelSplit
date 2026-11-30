@@ -140,3 +140,72 @@ test("invalid rates and duplicate participants cannot produce a valid split", ()
         method: { kind: "equally", participants: ["a", "a"] },
     }).kind, "invalid-splits");
 });
+
+import {
+    filterInvolvedExpenses,
+    getExpenseShares,
+    getMyShare,
+    isExpenseInvolved,
+} from "../src/utils/expenseSplits.ts";
+
+const MEI = "xiaomei@example.com";
+const MING = "xiaoming@example.com";
+const HUA = "xiaohua@example.com";
+
+test("getExpenseShares derives TWD shares from calculation for all split kinds", () => {
+    assert.deepEqual(
+        getExpenseShares({
+            payer: MEI,
+            calculation: { amount: "3600", exchangeRate: "0.215", method: { kind: "equally", participants: [MEI, MING] } },
+        }),
+        { [MEI]: 387, [MING]: 387 },
+    );
+    assert.deepEqual(
+        getExpenseShares({
+            payer: MEI,
+            calculation: { amount: "1000", exchangeRate: "0.2", method: { kind: "single", email: MING } },
+        }),
+        { [MING]: 200 },
+    );
+    assert.deepEqual(
+        getExpenseShares({
+            payer: MING,
+            calculation: { amount: "1000", exchangeRate: "0.2", method: { kind: "specific", amounts: { [MEI]: "400", [MING]: "600", [HUA]: "0" } } },
+        }),
+        { [MEI]: 80, [MING]: 120 },
+    );
+});
+
+test("getExpenseShares returns no shares for an unusable calculation", () => {
+    assert.deepEqual(getExpenseShares({ payer: MEI, calculation: null }), {});
+    assert.deepEqual(
+        getExpenseShares({
+            payer: MEI,
+            calculation: { amount: "100", exchangeRate: "1", method: { kind: "specific", amounts: { [MEI]: "50" } } },
+        }),
+        {},
+    );
+});
+
+test("getMyShare and isExpenseInvolved cover payer and participant views", () => {
+    const payerCovers = {
+        payer: MEI,
+        calculation: { amount: "100", exchangeRate: "1", method: { kind: "single" as const, email: MING } },
+    };
+    assert.equal(getMyShare(payerCovers, MEI), 0);
+    assert.equal(getMyShare(payerCovers, MING), 100);
+    assert.equal(isExpenseInvolved(payerCovers, MEI), true); // payer without a share
+    assert.equal(isExpenseInvolved(payerCovers, MING), true); // participant
+    assert.equal(isExpenseInvolved(payerCovers, HUA), false);
+    assert.equal(isExpenseInvolved(payerCovers, ""), false);
+});
+
+test("filterInvolvedExpenses keeps only expenses the user paid for or shares in", () => {
+    const mine = { timestamp: "1", payer: MEI, calculation: { amount: "100", exchangeRate: "1", method: { kind: "equally" as const, participants: [MEI, MING] } } };
+    const others = { timestamp: "2", payer: MING, calculation: { amount: "100", exchangeRate: "1", method: { kind: "single" as const, email: HUA } } };
+    const zeroShare = { timestamp: "3", payer: MING, calculation: { amount: "100", exchangeRate: "1", method: { kind: "specific" as const, amounts: { [MING]: "100", [MEI]: "0" } } } };
+    assert.deepEqual(filterInvolvedExpenses([mine, others, zeroShare], MEI).map((e) => e.timestamp), ["1"]);
+    assert.deepEqual(filterInvolvedExpenses([mine, others, zeroShare], HUA).map((e) => e.timestamp), ["2"]);
+    assert.deepEqual(filterInvolvedExpenses(undefined, MEI), []);
+    assert.deepEqual(filterInvolvedExpenses([mine], null), []);
+});

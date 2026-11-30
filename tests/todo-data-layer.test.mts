@@ -482,17 +482,25 @@ test("AC3: pinned sheetId is always sent for GET /todos and POST /todos/sync, in
 
 test("AC6: Todo 403 FORBIDDEN on GET and POST /todos/sync does not refresh, does not redirect, preserves auth & expense cache, and exposes FORBIDDEN", async () => {
     const queryClient = createTestQueryClient();
-    const expenseKey = [EXPENSES_KEY, SHEET_A, USER_AN];
+    const expenseKey = [EXPENSES_KEY, SHEET_A];
     const sampleExpense: Expense = {
         timestamp: "2026-11-27T00:00:00Z",
         date: "2026-11-27",
         itemName: "拉麵",
         category: "餐飲",
-        payer: "小安",
+        payer: USER_AN,
+        payerName: "小安",
         amount: 1200,
         currency: "JPY",
-        splitsJson: { [USER_AN]: 260 },
         exchangeRate: 0.217,
+        settled: false,
+        calculation: {
+            amount: "1200",
+            exchangeRate: "0.217",
+            method: { kind: "single", email: USER_AN },
+        },
+        note: "",
+        updatedAt: "2026-11-27T00:00:00.000Z",
     };
     queryClient.setQueryData(expenseKey, [sampleExpense]);
     window.localStorage.setItem(
@@ -542,7 +550,7 @@ test("AC6: Todo 403 FORBIDDEN on GET and POST /todos/sync does not refresh, does
     assert.deepEqual(queryClient.getQueryData(expenseKey), [sampleExpense]);
 });
 
-test("AC7: expense regression — /data, /delete, and /add still treat HTTP 403 as unauthorized with refresh, TOKEN_EXPIRED, and canReplayWrite", async () => {
+test("AC7: expense regression — /expenses, /delete, and /add still treat HTTP 403 as unauthorized with refresh, TOKEN_EXPIRED, and canReplayWrite", async () => {
     const dataCalls = mockFetch((url) => {
         if (url.startsWith(`${AUTH_PROXY_BASE}/auth/travel-split/refresh`)) {
             return jsonResponse({ ok: true }, 200);
@@ -552,7 +560,7 @@ test("AC7: expense regression — /data, /delete, and /add still treat HTTP 403 
 
     const controller = new AbortController();
     await assert.rejects(
-        api.getExpenses(USER_AN, { [USER_AN]: "小安" }, SHEET_A, controller.signal),
+        api.getExpenses(SHEET_A, controller.signal),
         (err: unknown) =>
             err instanceof Error &&
             !(err instanceof TodoApiError) &&
@@ -572,7 +580,7 @@ test("AC7: expense regression — /data, /delete, and /add still treat HTTP 403 
     });
 
     await assert.rejects(
-        api.deleteExpenses("2026-11-27T00:00:00Z"),
+        api.deleteExpense(SHEET_A, "2026-11-27T00:00:00Z", "2026-11-27T00:00:00.000Z"),
         (err: unknown) =>
             err instanceof Error &&
             !(err instanceof TodoApiError) &&
@@ -592,12 +600,27 @@ test("AC7: expense regression — /data, /delete, and /add still treat HTTP 403 
         amount: 1000,
         currency: "JPY",
         exchangeRate: 0.22,
-        splitsJson: { [USER_AN]: 220 },
         calculation: {
             amount: "1000",
             exchangeRate: "0.22",
             method: { kind: "single", email: USER_AN },
         },
+    };
+
+    const savedRecord: Expense = {
+        timestamp: "ts-1",
+        date: "2026-11-27",
+        itemName: "拉麵",
+        category: "餐飲",
+        payer: USER_AN,
+        payerName: "小安",
+        amount: 1000,
+        currency: "JPY",
+        exchangeRate: 0.22,
+        settled: false,
+        calculation: expensePayload.calculation,
+        note: "",
+        updatedAt: "2026-11-27T00:00:00.000Z",
     };
 
     for (const status of [401, 403] as const) {
@@ -612,10 +635,10 @@ test("AC7: expense regression — /data, /delete, and /add still treat HTTP 403 
                     "denied",
                 );
             }
-            return gcfOk({ timestamp: "ts-1" }, 201);
+            return gcfOk(savedRecord, 200);
         });
         const saved = await api.addExpense(expensePayload, SHEET_A, () => true);
-        assert.equal(saved, "saved");
+        assert.deepEqual(saved, { result: "saved", record: savedRecord });
         assert.equal(replayCalls.length, 3);
 
         const blockedCalls = mockFetch((url) => {
@@ -633,7 +656,7 @@ test("AC7: expense regression — /data, /delete, and /add still treat HTTP 403 
             SHEET_A,
             () => false,
         );
-        assert.equal(rejected, "rejected");
+        assert.deepEqual(rejected, { result: "rejected" });
         assert.equal(blockedCalls.length, 2);
     }
 });

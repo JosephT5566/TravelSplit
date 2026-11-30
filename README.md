@@ -86,9 +86,10 @@ The application interacts with two main services:
 
 ### Google Cloud Function (Resource Server)
 -   `GET /setting`: Fetches the sheet configuration.
--   `GET /data`: Fetches expenses for the user.
+-   `GET /expenses`: Fetches every expense record of the trip.
 -   `POST /add`: Adds a new expense.
--   `DELETE /delete`: Deletes an expense.
+-   `PATCH /edit`: Edits an expense (requires its `updatedAt`).
+-   `DELETE /delete`: Deletes an expense (requires its `updatedAt`).
 
 ## Tech Note
 

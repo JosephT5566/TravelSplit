@@ -1,71 +1,55 @@
 import type { ExpenseCalculation } from "./utils/expenseSplits";
 
+// Canonical expense record returned by GET /expenses (google-api-gcf#11).
+// `payer` and `calculation` use emails; shares are always derived from `calculation`.
 export type Expense = {
     timestamp: string;
     date: string;
     itemName: string;
     category: string;
     payer: string;
+    payerName: string;
     amount: number;
     currency: string;
-    splitsJson: Record<string, number>;
     exchangeRate: number;
+    settled: boolean;
+    calculation: ExpenseCalculation;
+    note: string;
+    updatedAt: string;
 };
 
-// RawExpense represents the data structure directly from the Google Cloud Function's sheet.
-// It uses Chinese keys and may contain additional fields not directly mapped to 'Expense'.
-export interface RawExpense {
-    "時間戳記": string;
-    "日期": string;
-    "星期": string;
-    "類別": string;
-    "品項": string;
-    "金額": string | number;
-    "貨幣": string;
-    "匯率": string | number;
-    "付款人": string;
-    "個人小記": string | number;
-    "已結算": string;
-    [key: string]: string | number | null; // For dynamic user columns and other potential fields
-}
+export type CanonicalExpenseRecord = Expense;
 
 export type ExpenseWriteResult = "saved" | "rejected" | "unknown";
 
-export type DeleteExpenseResponse = {
-    message: string;
-    deletedTimestamp: string;
-    deletedCount: number;
-};
+export type ExpenseWriteOutcome =
+    | { result: "saved"; record: Expense }
+    | { result: "conflict"; current: Expense | null }
+    | { result: "rejected" | "unknown" };
+
+export type DeleteExpenseOutcome =
+    | { result: "deleted"; timestamp: string }
+    | { result: "conflict"; current: Expense | null };
 
 export type ExpensesResponse = AppScriptResponse<Expense[]>;
 
-export type AddExpenseRequest = Omit<Expense, "timestamp"> & {
-    calculation: ExpenseCalculation;
-};
-
-export type CanonicalExpenseRecord = {
-    timestamp: string;
+export type AddExpenseRequest = {
     date: string;
     itemName: string;
     category: string;
     payer: string;
-    payerName: string;
-    amount: number | null;
+    amount: number;
     currency: string;
-    exchangeRate: number | null;
-    settled: boolean;
-    calculation: ExpenseCalculation | null;
-    shares?: Record<string, number> | null;
+    exchangeRate: number;
+    calculation: ExpenseCalculation;
+    note?: string;
 };
 
 export type EditExpenseInput = {
     timestamp: string;
+    updatedAt: string;
     payload: AddExpenseRequest;
 };
-
-export type EditExpenseWriteResult =
-    | { result: "saved"; isOperatorInvolved: boolean }
-    | { result: "rejected" | "unknown"; isOperatorInvolved?: undefined };
 
 export type AppScriptResponse<T, E = string> =
     | { ok: true; result: T }
