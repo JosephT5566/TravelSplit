@@ -6,6 +6,7 @@ import {
 import {
     EXPENSES_KEY,
     LEGACY_EXPENSES_KEY,
+    SETTLEMENT_KEY,
     TODOS_KEY,
     USER_STORAGE_KEY,
 } from "./cacheKeys";
@@ -29,6 +30,7 @@ export function clearUserQueryCaches(
 ) {
     client.removeQueries({ queryKey: [EXPENSES_KEY] });
     client.removeQueries({ queryKey: [LEGACY_EXPENSES_KEY] });
+    client.removeQueries({ queryKey: [SETTLEMENT_KEY] });
     client.removeQueries({ queryKey: [TODOS_KEY] });
     void persistQueryClientSave({
         queryClient: client,

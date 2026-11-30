@@ -18,11 +18,7 @@ import {
     removeExpenseFromList,
     upsertExpenseInList,
 } from "../src/utils/expenseEdit.ts";
-import {
-    evaluateExpenseSplit,
-    filterInvolvedExpenses,
-} from "../src/utils/expenseSplits.ts";
-import { calculateSettlements } from "../src/utils/settlements.ts";
+import { evaluateExpenseSplit } from "../src/utils/expenseSplits.ts";
 
 const REPO_ROOT = path.resolve(
     path.dirname(fileURLToPath(import.meta.url)),
@@ -83,11 +79,6 @@ const USER_MEI = "mei@example.com";
 const USER_MING = "ming@example.com";
 const USER_HUA = "hua@example.com";
 
-const USERS: Record<string, string> = {
-    [USER_MEI]: "小美",
-    [USER_MING]: "小明",
-    [USER_HUA]: "小華",
-};
 
 type FetchCall = {
     url: string;
@@ -405,7 +396,7 @@ test("mapExpenseRecordToFormDraft carries the note and keeps calculation as the 
 });
 
 // ---------------------------------------------------------------------------
-// 2. Cache helpers (optimistic insert / replace / remove) and settlements
+// 2. Cache helpers (optimistic insert / replace / remove) and settlement refresh
 // ---------------------------------------------------------------------------
 
 test("upsertExpenseInList inserts new records and replaces by timestamp without mutating", () => {
@@ -431,55 +422,30 @@ test("removeExpenseFromList drops only the matching timestamp", () => {
     assert.equal(removeExpenseFromList(undefined, "ts-1"), undefined);
 });
 
-test("calculateSettlements follows calculation/payer edits and drops expenses after removing myself", () => {
-    const lunch = makeExpense({ timestamp: "ts-lunch" });
-    const ticket = makeExpense({
-        timestamp: "ts-ticket",
-        payer: USER_MING,
-        payerName: "小明",
-        calculation: {
-            amount: "200",
-            exchangeRate: "1",
-            method: { kind: "equally", participants: [USER_MEI, USER_MING] },
-        },
-    });
-    // 小美 paid 387 for 小明; 小明 paid 100 for 小美 -> net +287 (same as the old splitsJson result).
-    assert.deepEqual(
-        calculateSettlements({ expenses: [lunch, ticket], currentUserEmail: USER_MEI, users: USERS }),
-        [{ email: USER_MING, balance: 287 }],
-    );
+test("applyExpenseOutcomeToCache refreshes the trip settlement after confirmed writes and conflicts only", async () => {
+    const { applyExpenseOutcomeToCache, getSettlementQueryKey } = await import("../services/expenseCache.ts");
+    const record = makeExpense({ timestamp: "ts-lunch" });
+    const outcomes = [
+        { outcome: { result: "saved" as const, record }, refreshes: true },
+        { outcome: { result: "deleted" as const, timestamp: "ts-lunch" }, refreshes: true },
+        { outcome: { result: "conflict" as const, current: record }, refreshes: true },
+        { outcome: { result: "rejected" as const }, refreshes: false },
+        { outcome: { result: "unknown" as const }, refreshes: false },
+    ];
+    for (const { outcome, refreshes } of outcomes) {
+        const queryClient = new QueryClient();
+        const settlementA = getSettlementQueryKey(SHEET_A);
+        const settlementB = getSettlementQueryKey(SHEET_B);
+        queryClient.setQueryData(settlementA, { members: [], transfers: [] });
+        queryClient.setQueryData(settlementB, { members: [], transfers: [] });
+        queryClient.setQueryData<Expense[]>([EXPENSES_KEY, SHEET_A], [record]);
 
-    const lunchByHua = {
-        ...lunch,
-        payer: USER_HUA,
-        payerName: "小華",
-        calculation: {
-            amount: "3600",
-            exchangeRate: "0.215",
-            method: { kind: "equally" as const, participants: [USER_MEI, USER_MING, USER_HUA] },
-        },
-    };
-    assert.deepEqual(
-        calculateSettlements({ expenses: [lunchByHua, ticket], currentUserEmail: USER_MEI, users: USERS }),
-        [
-            { email: USER_MING, balance: -100 },
-            { email: USER_HUA, balance: -258 },
-        ],
-    );
+        applyExpenseOutcomeToCache(queryClient, SHEET_A, outcome);
 
-    // 小華 pays and 小美 is no longer in the split: it leaves 小美's list and settlements.
-    const withoutMei = {
-        ...lunchByHua,
-        calculation: {
-            ...lunchByHua.calculation,
-            method: { kind: "equally" as const, participants: [USER_MING, USER_HUA] },
-        },
-    };
-    assert.deepEqual(filterInvolvedExpenses([withoutMei, ticket], USER_MEI).map((e) => e.timestamp), ["ts-ticket"]);
-    assert.deepEqual(
-        calculateSettlements({ expenses: [withoutMei, ticket], currentUserEmail: USER_MEI, users: USERS }),
-        [{ email: USER_MING, balance: -100 }],
-    );
+        assert.equal(queryClient.getQueryState(settlementA)?.isInvalidated, refreshes, outcome.result);
+        assert.equal(queryClient.getQueryState(settlementB)?.isInvalidated, false, outcome.result);
+        queryClient.clear();
+    }
 });
 
 test("expenses cache key is per sheet (no email), versioned, with a 5 minute staleTime", async () => {
@@ -488,14 +454,19 @@ test("expenses cache key is per sheet (no email), versioned, with a 5 minute sta
     assert.notEqual(cacheKeys.EXPENSES_KEY, cacheKeys.LEGACY_EXPENSES_KEY);
     assert.equal(cacheKeys.EXPENSES_STALE_TIME_MS, 5 * 60 * 1000);
 
+    const cacheSource = readFileSync(path.join(REPO_ROOT, "services/expenseCache.ts"), "utf8");
+    assert.match(cacheSource, /\[EXPENSES_KEY, sheetId\] as const/);
+    assert.match(cacheSource, /\[SETTLEMENT_KEY, sheetId\] as const/);
+    assert.equal(cacheKeys.SETTLEMENT_KEY, "tripsplit_settlement");
     const source = readFileSync(path.join(REPO_ROOT, "services/dataFetcher.ts"), "utf8");
-    assert.match(source, /\[EXPENSES_KEY, sheetId\] as const/);
     assert.match(source, /staleTime: EXPENSES_STALE_TIME_MS/);
+    assert.equal((source.match(/staleTime: EXPENSES_STALE_TIME_MS/g) || []).length, 2);
     assert.equal(/refetchOnWindowFocus:\s*true/.test(source), false);
     const queryClientSource = readFileSync(path.join(REPO_ROOT, "services/queryClient.ts"), "utf8");
     assert.match(queryClientSource, /refetchOnWindowFocus: false/);
     assert.match(queryClientSource, /removeQueries\(\{ queryKey: \[EXPENSES_KEY\] \}\)/);
     assert.match(queryClientSource, /removeQueries\(\{ queryKey: \[LEGACY_EXPENSES_KEY\] \}\)/);
+    assert.match(queryClientSource, /removeQueries\(\{ queryKey: \[SETTLEMENT_KEY\] \}\)/);
 });
 
 test("cache updates touch only [EXPENSES_KEY, sheetId]", () => {
@@ -548,6 +519,27 @@ test("api.getExpenses rejects responses that are not canonical records", async (
         mockFetch(() => jsonResponse({ success: true, data }, 200));
         await assert.rejects(api.getExpenses(SHEET_A));
     }
+});
+
+test("api.getSettlement fetches GET /settlement?sheetId without email and validates the shape", async () => {
+    const settlement = {
+        members: [{ email: USER_MEI, name: "小美", paid: 100, owed: 50, net: 50 }],
+        transfers: [{ from: USER_MING, to: USER_MEI, amount: 50 }],
+    };
+    const calls = mockFetch(() => jsonResponse({ success: true, data: settlement }, 200));
+    assert.deepEqual(await api.getSettlement(SHEET_A), settlement);
+    const url = new URL(calls[0].url);
+    assert.equal(url.pathname, "/settlement");
+    assert.equal(url.searchParams.get("sheetId"), SHEET_A);
+    assert.equal(url.searchParams.has("email"), false);
+    assert.equal(calls[0].init?.method, "GET");
+
+    for (const data of [null, [], { members: [] }, { members: [{ email: USER_MEI }], transfers: [] }]) {
+        mockFetch(() => jsonResponse({ success: true, data }, 200));
+        await assert.rejects(api.getSettlement(SHEET_A));
+    }
+    mockFetch(() => jsonResponse({ success: false, error: { code: "FORBIDDEN", message: "no" } }, 403));
+    await assert.rejects(api.getSettlement(SHEET_A));
 });
 
 test("api.deleteExpense sends timestamp + updatedAt and maps 409 to conflict", async () => {

@@ -66,11 +66,12 @@ Current GCF routes referenced by the app:
 - `POST /add` (`{ payload }` with optional `note`; returns the created canonical record)
 - `PATCH /edit` (`sheetId`, `{ timestamp, updatedAt, payload }` — returns the updated record; HTTP 409 `CONFLICT` with `data.current` when `updatedAt` is stale)
 - `DELETE /delete` (`sheetId`, `{ timestamp, updatedAt }` — HTTP 409 `CONFLICT` with `data.current` when stale)
+- `GET /settlement` (`sheetId` only — `{ members: [{ email, name, paid, owed, net }], transfers: [{ from, to, amount }] }`, computed from `expenses`, settled rows excluded; google-api-gcf#13)
 - `GET /todos` (`sheetId`, optional `ownerEmail`)
 - `POST /todos/sync` (`sheetId`, `{ ops }`, 1–100 mixed `create`/`update`/`delete` ops; single atomic Sheets `:batchUpdate` returning per-op `{ opId, id, status, item?, duplicate?, deleted?, alreadyGone?, message? }` and `syncedAt`; legacy single-item `POST`/`PATCH`/`DELETE /todos` endpoints remain on the backend for rollback compatibility)
 - `GET /me` or equivalent current-user endpoint through the API wrapper
 
-Deploy order: backend `google-api-gcf` `POST /todos/sync` and the canonical `expenses` tab routes (google-api-gcf#11: `GET /expenses`, `updatedAt` on `PATCH /edit` / `DELETE /delete`) must be deployed before deploying frontend builds that depend on them. The backend keeps `GET /data` only for rollback; this frontend no longer calls it or `GET /expense`. Legacy single-item todo endpoints stay available on the backend so frontend rollback remains safe.
+Deploy order: backend `google-api-gcf` `POST /todos/sync` and the canonical `expenses` tab routes (google-api-gcf#11: `GET /expenses`, `updatedAt` on `PATCH /edit` / `DELETE /delete`) and `GET /settlement` (google-api-gcf#13) must be deployed before deploying frontend builds that depend on them. The backend keeps `GET /data` only for rollback; this frontend no longer calls it or `GET /expense`. Legacy single-item todo endpoints stay available on the backend so frontend rollback remains safe.
 
 ## Sheet Selection
 
@@ -97,7 +98,7 @@ On HTTP 409 `CONFLICT` (edit or delete), the app writes the server's `data.curre
 
 ## Settlement Summary
 
-The **Who Owes Who** card on `/summary` nets each balance between the signed-in user and a member of the selected sheet. When the signed-in user paid, other participants owe their own shares. When someone else paid, the signed-in user owes their share to that payer. Zero balances produce no payment row. The summary includes expenses marked as settled in the sheet. Shares come from `src/utils/expenseSplits.ts` (`getExpenseShares` / `getMyShare` evaluate each record's `calculation`); the spreadsheet's per-member share columns are never read.
+The **結算** card on `/summary` (the former Who Owes Who card, same position) renders `GET /settlement` (google-api-gcf#13) for the whole trip: the suggested transfers (`from` → `to`, TWD, two decimals; rows involving the signed-in user are tinted and show 「我」) and each member's net (`paid - owed`, positive = receivable). No transfers shows 「都結清了」. The backend computes it from the canonical `expenses` records only and excludes rows marked `已結算 = true`, using a greedy minimum-transfer rule (most negative pays most positive, ties by email). The app does not recompute it locally; `src/utils/settlements.ts` keeps `computeGreedyTransfers` only as a parity copy for tests, plus `isSettlement` (response guard) and `buildSettlementView` (display rows). While loading the card shows 「計算中…」; if a refresh fails it keeps the last result with a warning, or shows 「無法載入結算，請重新整理。」 without one. The page's refresh button refetches both expenses and settlement.
 
 Clients send the original decimal inputs and split mode in `payload.calculation`
 alongside the numeric values used by older API deployments. The new GCF
@@ -106,19 +107,23 @@ batch. If a tab has an invalid layout, `/add` returns `422 INVALID_SHEET_LAYOUT`
 
 The expense list rounds each personal share to two decimal places for display and omits trailing zeros.
 
-The `expenses` tab is the single source of truth (google-api-gcf#11). Its
-per-member share columns and member view tabs exist only for reading the
-spreadsheet; editing `匯率` there does not change `calculation`, which the app
-keeps using until the next write through the API.
+The `expenses` tab is the single source of truth (google-api-gcf#11). The app
+reads only `GET /expenses` and `GET /settlement`. Each member tab in the
+spreadsheet is an old-column formula projection the backend writes on every
+expense write (one row per expense the member is in, plus per-tab paid/owed/net
+sums; no `FILTER` view and no separate settlement tab). The coupling is loose and
+one-way: hand-editing `匯率` on a member tab only recalculates that row on that
+tab, and neither `calculation` nor `GET /settlement` changes until the next
+write through the API overwrites the row.
 
 ## Data Fetching and Persistence
 
 - `services/queryClient.ts` owns the TanStack Query client and auth-clear cache helpers (`clearUserQueryCaches`, `clearUserCachesIfSignedOut`).
 - `services/persister.ts` wires query persistence into IndexedDB (awaiting `idb-keyval` writes in `persistClient`).
-- `services/dataFetcher.ts` contains query and mutation hooks for config and expenses plus `useTodosQuery` for todo reads (`services/todoCache.ts` holds `getTodosQueryKey` and `createTodosQueryOptions`). The expense query `[EXPENSES_KEY, sheetId]` (`EXPENSES_KEY = "tripsplit_expenses_v2"`, no email in the key) caches the whole trip's canonical records with a 5-minute `staleTime` and no `refetchOnWindowFocus`; other queries keep the global defaults. `ExpensesStore` exposes `allExpenses` (the cached trip) and `expenses` (only records the signed-in user paid for or shares in, via `filterInvolvedExpenses`), which the list, day totals, charts, and summary use. Sign-out clears both the v2 key and the legacy `tripsplit_expenses` key.
+- `services/dataFetcher.ts` contains query and mutation hooks for config, expenses, and settlement (`useSettlementQuery`, key `[SETTLEMENT_KEY, sheetId]`, `SETTLEMENT_KEY = "tripsplit_settlement"`, no email, 5-minute `staleTime`) plus `useTodosQuery` for todo reads (`services/todoCache.ts` holds `getTodosQueryKey` and `createTodosQueryOptions`; `services/expenseCache.ts` holds the expense/settlement query keys and `applyExpenseOutcomeToCache`). The expense query `[EXPENSES_KEY, sheetId]` (`EXPENSES_KEY = "tripsplit_expenses_v2"`, no email in the key) caches the whole trip's canonical records with a 5-minute `staleTime` and no `refetchOnWindowFocus`; other queries keep the global defaults. `ExpensesStore` exposes `allExpenses` (the cached trip) and `expenses` (only records the signed-in user paid for or shares in, via `filterInvolvedExpenses`), which the list, day totals, charts, and summary use. Sign-out clears the v2 key, the legacy `tripsplit_expenses` key, and the settlement key.
 - Todo reads (`[TODOS_KEY, sheetId, ownerEmail]`) share the TanStack Query IndexedDB persister (`reactQuery`), use TanStack Query's default online `networkMode` (entering `fetchStatus === "paused"` when offline without cache while keeping cached reads readable offline), and do not retry 4xx `TodoApiError` responses (retrying up to 3 times only for non-4xx failures). Category grouping and per-group statistics are derived in memory from the rendered `TodoItem[]` with no extra query keys.
 - Todo writes no longer use TanStack Query mutations (or `networkMode: "always"` offline rejection); all writes go through the local-first IndexedDB outbox (`tripsplit-todo-outbox`) and `POST /todos/sync` (see `## Todo Page` below). When a sync batch confirms applied ops, `todoSyncManager` writes the reconciled server items back to the TanStack Query base cache with `setQueryData(queryKey, items, previousUpdatedAt ? { updatedAt: previousUpdatedAt } : undefined)` so sync write-back preserves the previous `dataUpdatedAt` and keeps `已儲存` distinct from `已更新` (invalidating the exact key if the base cache was `undefined`).
-- Confirmed `POST /add` and `PATCH /edit` responses close the form, insert or replace the returned canonical record in `[EXPENSES_KEY, sheetId]` with `setQueryData`, and then invalidate that key for a background refetch (`applyExpenseOutcomeToCache`). Confirmed deletes remove the `timestamp` the same way. A success response without a canonical record is treated as `unknown`. If the user removes themself from an expense, it stays in the cache but drops out of the involved-only views.
+- Confirmed `POST /add` and `PATCH /edit` responses close the form, insert or replace the returned canonical record in `[EXPENSES_KEY, sheetId]` with `setQueryData`, and then invalidate that key for a background refetch (`applyExpenseOutcomeToCache`), which also invalidates `[SETTLEMENT_KEY, sheetId]` after saved, deleted, and conflict outcomes. Confirmed deletes remove the `timestamp` the same way. A success response without a canonical record is treated as `unknown`. If the user removes themself from an expense, it stays in the cache but drops out of the involved-only views.
 - Confirmed adds (`已新增支出`), edits (`已更新支出`), and deletes show a success toast in the signed-in layout. A rejected add or edit shows an error above the dialog actions (`無法新增支出，請重試。` / `無法更新支出，請重試。`), keeps the draft, and allows another submission. An unreadable response, a 20-second write deadline, or another unconfirmed write shows a warning in the dialog and blocks Save until the form closes or returns to detail (edit warns to check trip records before saving again, without saying `重新新增`).
 - A failed delete shows an error toast and keeps the row. A row without a timestamp shows a warning and sends no delete request.
 - `src/stores/ExpensesStore.tsx` exposes normalized expense state plus refresh status.
