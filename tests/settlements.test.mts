@@ -1,90 +1,116 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { calculateSettlements } from "../src/utils/settlements.ts";
-import type { ExpenseCalculation } from "../src/utils/expenseSplits.ts";
+import {
+    buildSettlementView,
+    computeGreedyTransfers,
+    isSettlement,
+} from "../src/utils/settlements.ts";
+import type { Settlement } from "../src/types.ts";
 
-const users = { a: "A", b: "B", c: "C" };
-
-// Shares come only from `calculation` (rate 1 keeps TWD equal to the original amount).
-function record(payer: string, amount: string, method: ExpenseCalculation["method"]) {
-    return { payer, calculation: { amount, exchangeRate: "1", method } };
-}
-
-const aPaid = record("a", "100", { kind: "equally", participants: ["a", "b"] });
-const bPaid = record("b", "100", { kind: "equally", participants: ["a", "b"] });
-
-test("payer and participant see opposite signs for the same debt", () => {
-    assert.deepEqual(calculateSettlements({ expenses: [aPaid], currentUserEmail: "a", users }), [
-        { email: "b", balance: 50 },
-    ]);
-    assert.deepEqual(calculateSettlements({ expenses: [aPaid], currentUserEmail: "b", users }), [
-        { email: "a", balance: -50 },
-    ]);
-    assert.deepEqual(calculateSettlements({ expenses: [bPaid], currentUserEmail: "a", users }), [
-        { email: "b", balance: -50 },
-    ]);
-    assert.deepEqual(calculateSettlements({ expenses: [bPaid], currentUserEmail: "b", users }), [
-        { email: "a", balance: 50 },
-    ]);
+// Same cases as google-api-gcf settlement.test.js (computeGreedyTransfers).
+test("computeGreedyTransfers matches the backend greedy rule", () => {
+    assert.deepEqual(computeGreedyTransfers([]), []);
+    assert.deepEqual(
+        computeGreedyTransfers([
+            { email: "a@example.com", netCents: 50000 },
+            { email: "b@example.com", netCents: -50000 },
+        ]),
+        [{ from: "b@example.com", to: "a@example.com", amount: 500 }],
+    );
+    assert.deepEqual(
+        computeGreedyTransfers([
+            { email: "a@example.com", netCents: -3000 },
+            { email: "b@example.com", netCents: 1000 },
+            { email: "c@example.com", netCents: 2000 },
+        ]),
+        [
+            { from: "a@example.com", to: "c@example.com", amount: 20 },
+            { from: "a@example.com", to: "b@example.com", amount: 10 },
+        ],
+    );
+    assert.deepEqual(
+        computeGreedyTransfers([
+            { email: "d@example.com", netCents: 1001 },
+            { email: "c@example.com", netCents: 1001 },
+            { email: "b@example.com", netCents: -1001 },
+            { email: "a@example.com", netCents: -1001 },
+        ]),
+        [
+            { from: "a@example.com", to: "c@example.com", amount: 10.01 },
+            { from: "b@example.com", to: "d@example.com", amount: 10.01 },
+        ],
+    );
+    assert.deepEqual(
+        computeGreedyTransfers([
+            { email: "a@example.com", netCents: 1 },
+            { email: "b@example.com", netCents: -2 },
+        ]),
+        [{ from: "b@example.com", to: "a@example.com", amount: 0.01 }],
+    );
 });
 
-test("equal expenses paid by opposite users cancel for both", () => {
-    for (const currentUserEmail of ["a", "b"]) {
-        assert.deepEqual(calculateSettlements({ expenses: [aPaid, bPaid], currentUserEmail, users }), []);
+const settlement: Settlement = {
+    members: [
+        { email: "a@example.com", name: "小美", paid: 1000, owed: 333.33, net: 666.67 },
+        { email: "b@example.com", name: "小明", paid: 600, owed: 333.33, net: 266.67 },
+        { email: "c@example.com", name: "小華", paid: 0, owed: 533.33, net: -533.33 },
+        { email: "d@example.com", name: "", paid: 0, owed: 400, net: -400 },
+    ],
+    transfers: [
+        { from: "c@example.com", to: "a@example.com", amount: 533.33 },
+        { from: "d@example.com", to: "b@example.com", amount: 266.67 },
+        { from: "d@example.com", to: "a@example.com", amount: 133.33 },
+    ],
+};
+
+test("isSettlement accepts the GET /settlement shape and rejects others", () => {
+    assert.equal(isSettlement(settlement), true);
+    assert.equal(isSettlement({ members: [], transfers: [] }), true);
+    for (const bad of [
+        null,
+        [],
+        { members: [] },
+        { members: [{ email: "a", name: "A", paid: "1", owed: 0, net: 0 }], transfers: [] },
+        { members: [], transfers: [{ from: "a", to: "b", amount: 0 }] },
+        { members: [], transfers: [{ from: "a", to: "b", amount: Number.NaN }] },
+    ]) {
+        assert.equal(isSettlement(bad), false, JSON.stringify(bad));
     }
 });
 
-test("an expense the user is not involved in is ignored", () => {
-    const unrelated = record("b", "100", { kind: "equally", participants: ["b", "c"] });
-    assert.deepEqual(calculateSettlements({ expenses: [aPaid, unrelated], currentUserEmail: "a", users }), [
-        { email: "b", balance: 50 },
-    ]);
-    assert.deepEqual(calculateSettlements({ expenses: [unrelated], currentUserEmail: "a", users }), []);
-});
-
-test("a payer can cover other members without taking a share", () => {
-    const expense = record("a", "100", { kind: "equally", participants: ["b", "c"] });
-    assert.deepEqual(calculateSettlements({ expenses: [expense], currentUserEmail: "a", users }), [
-        { email: "b", balance: 50 },
-        { email: "c", balance: 50 },
-    ]);
-});
-
-test("a participant owes only their share, and only to the payer (specific split)", () => {
-    const expense = record("b", "100", { kind: "specific", amounts: { a: "30", b: "20", c: "50" } });
-    assert.deepEqual(calculateSettlements({ expenses: [expense], currentUserEmail: "a", users }), [
-        { email: "b", balance: -30 },
-    ]);
-});
-
-test("a single beneficiary owes the whole converted amount", () => {
-    const expense = {
-        payer: "a",
-        calculation: { amount: "1000", exchangeRate: "0.215", method: { kind: "single" as const, email: "b" } },
-    };
-    assert.deepEqual(calculateSettlements({ expenses: [expense], currentUserEmail: "a", users }), [
-        { email: "b", balance: 215 },
-    ]);
-    assert.deepEqual(calculateSettlements({ expenses: [expense], currentUserEmail: "b", users }), [
-        { email: "a", balance: -215 },
-    ]);
-});
-
-test("rounding the net avoids a zero amount with a payment direction", () => {
-    const expenses = [
-        record("a", "0.1", { kind: "single", email: "b" }),
-        record("a", "0.2", { kind: "single", email: "b" }),
-        record("b", "0.3", { kind: "single", email: "a" }),
-    ];
-    assert.deepEqual(calculateSettlements({ expenses, currentUserEmail: "a", users }), []);
-});
-
-test("rows with an unknown payer or participant are safe to read", () => {
-    const unknownPayer = record("former", "100", { kind: "specific", amounts: { a: "90", b: "10" } });
-    const unknownParticipant = record("a", "100", { kind: "specific", amounts: { b: "50", former: "50" } });
-    assert.deepEqual(calculateSettlements({
-        expenses: [unknownPayer, unknownParticipant],
-        currentUserEmail: "a",
-        users,
-    }), [{ email: "b", balance: 50 }]);
+test("buildSettlementView renders the API transfers and nets as-is, marking my rows", () => {
+    const view = buildSettlementView(
+        settlement,
+        { "d@example.com": "小凱" },
+        "d@example.com",
+    );
+    // Every transfer from the API, in API order; nothing recomputed locally.
+    assert.deepEqual(
+        view.transfers.map(({ fromName, toName, amount, involvesMe }) => [fromName, toName, amount, involvesMe]),
+        [
+            ["小華", "小美", 533.33, null],
+            ["小凱", "小明", 266.67, "from"],
+            ["小凱", "小美", 133.33, "from"],
+        ],
+    );
+    assert.deepEqual(
+        view.members.map(({ email, net, isMe }) => [email, net, isMe]),
+        [
+            ["a@example.com", 666.67, false],
+            ["b@example.com", 266.67, false],
+            ["c@example.com", -533.33, false],
+            ["d@example.com", -400, true],
+        ],
+    );
+    // Name fallback: response name, then config users, then email.
+    const fallback = buildSettlementView(
+        { members: [], transfers: [{ from: "x@example.com", to: "y@example.com", amount: 1 }] },
+        { "x@example.com": "小X" },
+        "y@example.com",
+    );
+    assert.deepEqual(
+        fallback.transfers.map(({ fromName, toName, involvesMe }) => [fromName, toName, involvesMe]),
+        [["小X", "y@example.com", "to"]],
+    );
+    assert.deepEqual(buildSettlementView({ members: [], transfers: [] }, undefined, undefined).transfers, []);
 });

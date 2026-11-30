@@ -39,7 +39,7 @@ The app is designed for real travel use: phones, intermittent network, outdoor r
 ## Important Data Boundaries
 
 - Sheet config controls users, categories, currencies, dates, resources, and allowed users.
-- Expenses are canonical records from `GET /expenses` (validated by `isExpenseRecord` in `services/api.ts`); shares and settlements are computed from `calculation` in `src/utils/expenseSplits.ts` / `settlements.ts`, and views show only expenses the user paid for or shares in.
+- Expenses are canonical records from `GET /expenses` (validated by `isExpenseRecord` in `services/api.ts`); shares are computed from `calculation` in `src/utils/expenseSplits.ts`, and views show only expenses the user paid for or shares in. The `/summary` 結算 card renders `GET /settlement` (backend-computed from `expenses`, settled rows excluded, greedy transfers); the app never recomputes it.
 - Todo writes persist in the separate `tripsplit-todo-outbox` IndexedDB store keyed by `<sheetId>::<ownerEmail>::<todoId>` and overlay onto the TanStack Query base via `useTodoView` (refetch replaces only the base; sync write-back preserves `dataUpdatedAt`; `flushNow()` supports a future #76 refresh button). Passive sign-out and `reauthenticate()` preserve the outbox for re-login, explicit sign-out attempts a final flush and prompts before clearing unsynced changes, and activating a `(sheetId, ownerEmail)` scope clears other owners' scopes on init while preserving other-sheet outboxes of the same signed-in user.
 - Travel-book registration is in `src/travel/registry.ts`.
 - Shared travel-book types live in `src/travel/types.ts`; richer itinerary data is under trip-specific files such as `src/travel/shimanami.ts` and `src/travel/hokkaido.ts`.

@@ -2,6 +2,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useLayoutEffect, useRef } from "react";
 import {
     Expense,
+    Settlement,
     SheetConfig,
     AddExpenseRequest,
     DeleteExpenseOutcome,
@@ -11,18 +12,14 @@ import {
 } from "../src/types";
 import { api } from "./api";
 import { useAuthState } from "../src/stores/AuthStore";
+import { EXPENSES_STALE_TIME_MS, SHEET_CONFIG_KEY } from "./cacheKeys";
 import {
-    EXPENSES_KEY,
-    EXPENSES_STALE_TIME_MS,
-    SHEET_CONFIG_KEY,
-} from "./cacheKeys";
+    applyExpenseOutcomeToCache,
+    getExpensesQueryKey,
+    getSettlementQueryKey,
+} from "./expenseCache";
 import { createTodosQueryOptions } from "./todoCache";
 import logger from "@/src/utils/logger";
-import {
-    removeExpenseFromList,
-    upsertExpenseInList,
-} from "@/src/utils/expenseEdit";
-import type { QueryClient } from "@tanstack/react-query";
 import {
     getActiveSheetIdOrNull,
     isSheetSelectionRequired,
@@ -44,9 +41,6 @@ export const useGetSheetConfig = () => {
 };
 
 // Expenses hooks
-export const getExpensesQueryKey = (sheetId: string | null | undefined) =>
-    [EXPENSES_KEY, sheetId] as const;
-
 export const useExpensesQuery = () => {
     const { user, isSignedIn } = useAuthState();
     const selectedSheetId = useSelectedSheetId();
@@ -65,38 +59,24 @@ export const useExpensesQuery = () => {
     });
 };
 
-/** Apply a write outcome to the trip's cached canonical list, then refetch in the background. */
-export function applyExpenseOutcomeToCache(
-    queryClient: QueryClient,
-    sheetId: string,
-    outcome:
-        | ExpenseWriteOutcome
-        | DeleteExpenseOutcome
-        | { result: "deleted"; timestamp: string },
-) {
-    const queryKey = getExpensesQueryKey(sheetId);
-    if (outcome.result === "saved") {
-        queryClient.setQueryData<Expense[]>(queryKey, (old) =>
-            upsertExpenseInList(old, outcome.record),
-        );
-    } else if (outcome.result === "deleted") {
-        queryClient.setQueryData<Expense[]>(queryKey, (old) =>
-            removeExpenseFromList(old, outcome.timestamp),
-        );
-    } else if (outcome.result === "conflict") {
-        const { current } = outcome;
-        if (current) {
-            queryClient.setQueryData<Expense[]>(queryKey, (old) =>
-                upsertExpenseInList(old, current),
-            );
-        }
-    } else {
-        return;
-    }
-    void queryClient
-        .invalidateQueries({ queryKey, exact: true })
-        .catch((error) => logger.error("Could not refresh expenses.", error));
-}
+// GET /settlement for the whole trip (no email in the key). Refreshed after expense writes.
+export const useSettlementQuery = () => {
+    const { user, isSignedIn } = useAuthState();
+    const selectedSheetId = useSelectedSheetId();
+
+    return useQuery<Settlement, Error>({
+        queryKey: getSettlementQueryKey(selectedSheetId),
+        queryFn: ({ signal }) => {
+            if (!selectedSheetId) {
+                return Promise.reject(new Error("No sheet selected."));
+            }
+            return api.getSettlement(selectedSheetId, signal);
+        },
+        enabled: isSignedIn && !!selectedSheetId && !!user?.email,
+        staleTime: EXPENSES_STALE_TIME_MS,
+        retry: 3,
+    });
+};
 
 function useIsActiveRef() {
     const isActive = useRef(false);

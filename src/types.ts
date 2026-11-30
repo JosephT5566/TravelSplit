@@ -33,6 +33,27 @@ export type DeleteExpenseOutcome =
 
 export type ExpensesResponse = AppScriptResponse<Expense[]>;
 
+// GET /settlement (google-api-gcf#13): computed by the backend from `expenses`,
+// excluding settled rows. TWD amounts rounded to 0.01; `net` = paid - owed (positive = receivable).
+export type SettlementMember = {
+    email: string;
+    name: string;
+    paid: number;
+    owed: number;
+    net: number;
+};
+
+export type SettlementTransfer = {
+    from: string;
+    to: string;
+    amount: number;
+};
+
+export type Settlement = {
+    members: SettlementMember[];
+    transfers: SettlementTransfer[];
+};
+
 export type AddExpenseRequest = {
     date: string;
     itemName: string;

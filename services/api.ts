@@ -3,6 +3,7 @@ import type {
     DeleteExpenseOutcome,
     Expense,
     ExpenseWriteOutcome,
+    Settlement,
     SheetConfig,
     User,
     ExpenseWriteResult,
@@ -10,6 +11,7 @@ import type {
 } from "../src/types";
 import logger from "@/src/utils/logger";
 import { getSelectedSheetId } from "@/src/utils/sheetSelection";
+import { isSettlement } from "@/src/utils/settlements";
 import {
     TODO_SYNC_MAX_OPS,
     type TodoSyncOp,
@@ -558,6 +560,21 @@ export const api = {
         const data = await processGcfResponse<unknown>(response);
         if (!Array.isArray(data) || !data.every(isExpenseRecord)) {
             throw new Error("Invalid expenses response.");
+        }
+        return data;
+    },
+
+    async getSettlement(sheetId: string, signal?: AbortSignal): Promise<Settlement> {
+        const url = getGcfUrl("/settlement", sheetId);
+        const response = await apiFetch(url, {
+            method: "GET",
+            credentials: "include",
+            ...(signal ? { signal } : {}),
+        });
+
+        const data = await processGcfResponse<unknown>(response);
+        if (!isSettlement(data)) {
+            throw new Error("Invalid settlement response.");
         }
         return data;
     },
