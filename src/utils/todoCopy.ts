@@ -1,3 +1,4 @@
+import { validateTodoLink } from "./todoLink.ts";
 import {
     countUnicodeCodePoints,
     getTodoErrorKind,
@@ -19,6 +20,7 @@ export type TodoMemberOption = {
 };
 
 export type TodoCopySourceItem = {
+    link?: string;
     id: string;
     text: string;
     createdAt: string;
@@ -44,6 +46,7 @@ export type TodoCopyCandidate = {
     createdAt: string;
     sourceCategory: string;
     category: string;
+    link?: string;
     categoryMatchKind: CopyCategoryMatchKind;
     isDuplicate: boolean;
 };
@@ -61,6 +64,7 @@ export type TodoCopyPayloadItem = {
     text: string;
     checked: false;
     category?: string;
+    link?: string;
 };
 
 export type CopyErrorClassification = "definitely-not-sent" | "unconfirmed";
@@ -348,6 +352,7 @@ export function buildCopyCandidates(
             text: item.text,
             createdAt: item.createdAt,
             sourceCategory,
+            ...(item.link ? { link: item.link } : {}),
             category,
             categoryMatchKind,
             isDuplicate:
@@ -413,7 +418,7 @@ export function toggleGroupSelection(
  * 30-code-point-capped category when non-empty (first spelling in the batch wins on case ties).
  */
 export function buildCopyItems(
-    candidates: readonly { id: string; text: string; category?: string }[],
+    candidates: readonly { id: string; text: string; category?: string; link?: string }[],
     selectedIds: ReadonlySet<string>,
 ): TodoCopyPayloadItem[] {
     const result: TodoCopyPayloadItem[] = [];
@@ -423,9 +428,11 @@ export function buildCopyItems(
         if (!selectedIds.has(candidate.id)) {
             continue;
         }
+        const link = validateTodoLink(candidate.link);
+        const payload = { text: candidate.text, checked: false as const, ...(link ? { link } : {}) };
         const sanitized = sanitizeCopyCategory(candidate.category);
         if (!sanitized) {
-            result.push({ text: candidate.text, checked: false });
+            result.push(payload);
             continue;
         }
         const lower = sanitized.toLowerCase();
@@ -434,7 +441,7 @@ export function buildCopyItems(
         if (!existingInBatch) {
             batchSpellingByLower.set(lower, category);
         }
-        result.push({ text: candidate.text, checked: false, category });
+        result.push({ ...payload, category });
     }
     return result;
 }

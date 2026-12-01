@@ -46,6 +46,7 @@ export type UseTodoViewResult = {
         text: string,
         category?: string,
         checked?: boolean,
+        link?: string,
     ) => Promise<TodoOutboxEntry | null>;
     createMany: (
         items: readonly TodoSyncCreateInput[],
@@ -54,6 +55,7 @@ export type UseTodoViewResult = {
         id: string,
         patch: TodoOutboxPatch,
     ) => Promise<TodoOutboxEntry | null>;
+    renameCategory: (from: string, to: string, ids: readonly string[]) => Promise<number>;
     remove: (id: string) => Promise<TodoOutboxEntry | null>;
     retry: (id?: string) => Promise<TodoSyncFlushResult>;
     discard: (id: string) => Promise<void>;
@@ -210,12 +212,12 @@ export function useTodoView(
     }, [useOutbox, trimmedSheetId, trimmedOwnerEmail, queryClient]);
 
     const create = useCallback(
-        async (text: string, category?: string, checked = false) => {
+        async (text: string, category?: string, checked = false, link?: string) => {
             const engine = getEngineOrThrow();
             if (!engine) {
                 return null;
             }
-            return engine.create(text, category, checked);
+            return engine.create(text, category, checked, link);
         },
         [getEngineOrThrow],
     );
@@ -239,6 +241,12 @@ export function useTodoView(
             }
             return engine.update(id, patch);
         },
+        [getEngineOrThrow],
+    );
+
+    const renameCategory = useCallback(
+        async (from: string, to: string, ids: readonly string[]) =>
+            (await getEngineOrThrow()?.renameCategory(from, to, ids)) ?? 0,
         [getEngineOrThrow],
     );
 
@@ -322,6 +330,7 @@ export function useTodoView(
             : null,
         create,
         createMany,
+        renameCategory,
         update,
         remove,
         retry,

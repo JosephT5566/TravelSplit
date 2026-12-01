@@ -1,3 +1,5 @@
+import { canRenameTodoItem } from "../src/utils/todoCategoryRename.ts";
+import { validateTodoLink } from "../src/utils/todoLink.ts";
 import type { TodoItem } from "../src/types";
 import {
     applyLocalChange,
@@ -73,6 +75,7 @@ export type TodoSyncCreateInput = {
     text: string;
     checked?: boolean;
     category?: string;
+    link?: string;
 };
 
 export type TodoSyncEngineOptions = {
@@ -124,7 +127,8 @@ function isPatchEmpty(patch: TodoOutboxPatch): boolean {
     return (
         patch.text === undefined &&
         patch.checked === undefined &&
-        patch.category === undefined
+        patch.category === undefined &&
+        patch.link === undefined
     );
 }
 
@@ -168,9 +172,11 @@ function entriesEqual(a: TodoOutboxEntry, b: TodoOutboxEntry): boolean {
         a.patch.text === b.patch.text &&
         a.patch.checked === b.patch.checked &&
         a.patch.category === b.patch.category &&
+        a.patch.link === b.patch.link &&
         a.base?.text === b.base?.text &&
         a.base?.checked === b.base?.checked &&
-        a.base?.category === b.base?.category
+        a.base?.category === b.base?.category &&
+        (a.base?.link ?? "") === (b.base?.link ?? "")
     );
 }
 
@@ -643,6 +649,7 @@ export class TodoSyncEngine {
         text: string,
         category?: string,
         checked = false,
+        link?: string,
     ): Promise<TodoOutboxEntry> {
         return this.enqueueWrite(async () => {
             await this.init();
@@ -655,6 +662,7 @@ export class TodoSyncEngine {
                 text,
                 checked,
                 category,
+                link,
                 createdAt,
             });
             if (!next) {
@@ -691,6 +699,7 @@ export class TodoSyncEngine {
                     text: item.text,
                     checked: item.checked ?? false,
                     category: item.category,
+                    link: validateTodoLink(item.link) ?? undefined,
                     createdAt,
                 });
                 if (entry) {
@@ -715,10 +724,23 @@ export class TodoSyncEngine {
         });
     }
 
+    async renameCategory(from: string, to: string, ids: readonly string[]): Promise<number> {
+        let count = 0;
+        await Promise.all(ids.map((id) => this.update(id, { category: to }, undefined, (entry, base) => {
+            const eligible = entry?.kind !== "delete" && entry?.status !== "dropped" &&
+                (entry?.kind === "create" || Boolean(base)) &&
+                canRenameTodoItem(from, base?.category, entry?.patch.category);
+            if (eligible) count += 1;
+            return eligible;
+        })));
+        return count;
+    }
+
     async update(
         id: string,
         patch: TodoOutboxPatch,
         baseItemOverride?: TodoItem | null,
+        shouldUpdate?: (entry: TodoOutboxEntry | undefined, base: TodoItem | null | undefined) => boolean,
     ): Promise<TodoOutboxEntry | null> {
         return this.enqueueWrite(async () => {
             await this.init();
@@ -731,6 +753,8 @@ export class TodoSyncEngine {
                 baseItemOverride !== undefined
                     ? baseItemOverride
                     : this.findBaseItem(id);
+
+            if (shouldUpdate && !shouldUpdate(existing, baseItem)) return null;
 
             const next = applyLocalChange(
                 existing,

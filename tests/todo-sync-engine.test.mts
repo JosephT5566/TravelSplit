@@ -1854,3 +1854,31 @@ test("transient timeout after an in-flight revert sends an explicit patch back t
     assert.equal(h.getBase()?.[0].checked, false);
     assert.equal(h.engine.getSnapshot().entries.length, 0);
 });
+
+test("category rename skips items already moved and syncs more than 100 items in existing batches", async () => {
+    const initial = Array.from({ length: 103 }, (_, index) => makeTodo({
+        id: `1732780000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+        category: "購物",
+    }));
+    const h = createHarness({ initialBase: initial });
+    try {
+        // Queue a competing edit before rename, as can happen during local persistence.
+        const move = h.engine.update(initial[0].id, { category: "其他" });
+        const edit = h.engine.update(initial[1].id, { text: "新文字", checked: true, link: "https://example.com" });
+        const rename = h.engine.renameCategory("購物", "待買", initial.map(({ id }) => id));
+        await Promise.all([move, edit]);
+        assert.equal(await rename, 102);
+        await h.engine.flushNow();
+        assert.deepEqual(h.calls.map(({ ops }) => ops.length), [100, 3]);
+        const byId = new Map(h.calls.flatMap(({ ops }) => ops).map((op) => [op.id, op]));
+        const moved = byId.get(initial[0].id);
+        assert.equal(moved?.type === "update" && moved.category, "其他");
+        assert.deepEqual(
+            { ...byId.get(initial[1].id), opId: undefined },
+            { id: initial[1].id, opId: undefined, type: "update", category: "待買", text: "新文字", checked: true, link: "https://example.com" },
+        );
+        assert.deepEqual(Object.keys(byId.get(initial[2].id) ?? {}).sort(), ["category", "id", "opId", "type"]);
+    } finally {
+        h.engine.dispose();
+    }
+});

@@ -1,5 +1,8 @@
 "use client";
 
+import { validateTodoLink } from "@/src/utils/todoLink";
+import { TodoLinkInput } from "./TodoLink";
+
 import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Check, CircleAlert, Loader2, Plus, X } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -22,7 +25,7 @@ interface TodoAddRowProps {
     isSubmitting?: boolean;
     existingCategories: readonly string[];
     inputRef: React.RefObject<HTMLInputElement>;
-    onAdd: (text: string, category: string) => Promise<boolean>;
+    onAdd: (text: string, category: string, link: string) => Promise<boolean>;
 }
 
 function getRequiredCategoryErrorMessage(
@@ -46,6 +49,8 @@ export function TodoAddRow({
     const [draft, setDraft] = useState("");
     const [selectedCategory, setSelectedCategory] = useState("");
     const [isNewCategoryOpen, setIsNewCategoryOpen] = useState(false);
+    const [linkDraft, setLinkDraft] = useState("");
+    const [linkError, setLinkError] = useState(false);
     const [categoryDraft, setCategoryDraft] = useState("");
     const [categoryError, setCategoryError] = useState<string | null>(null);
     // True once the user has focused/tapped anywhere in the add form; cleared by
@@ -114,7 +119,7 @@ export function TodoAddRow({
     const isCategoryRegionVisible = isTodoCategoryRegionVisible({
         focusWithin: isEngaged,
         textDraft: draft,
-        hasCategoryError: categoryError !== null,
+        hasCategoryError: categoryError !== null || linkError || linkDraft !== "",
     });
 
     const showRequiredHint = hasExistingCategories ? !hasCategory : true;
@@ -338,12 +343,19 @@ export function TodoAddRow({
             return;
         }
 
+        const link = validateTodoLink(linkDraft);
+        if (link === null) {
+            setLinkError(true);
+            return;
+        }
         submittingRef.current = true;
         try {
-            const succeeded = await onAdd(checked.text, resolvedCategory);
+            const succeeded = await onAdd(checked.text, resolvedCategory, link);
             if (succeeded) {
                 shouldRefocusRef.current = true;
                 setDraft("");
+                setLinkDraft("");
+                setLinkError(false);
                 setSelectedCategory(resolvedCategory);
                 setCategoryDraft("");
                 setCategoryError(null);
@@ -769,6 +781,15 @@ export function TodoAddRow({
                     </p>
                 </div>
             )}
+                    <TodoLinkInput
+                        value={linkDraft}
+                        invalid={linkError}
+                        disabled={isInputDisabled}
+                        onChange={(value) => {
+                            setLinkDraft(value);
+                            setLinkError(false);
+                        }}
+                    />
                 </div>
             </div>
 

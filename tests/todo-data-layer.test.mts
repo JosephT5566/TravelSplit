@@ -387,7 +387,7 @@ test("AC3: pinned sheetId is always sent for GET /todos and POST /todos/sync, in
     assert.equal(new URL(getCalls[2].url).searchParams.get("sheetId"), SHEET_A);
 
     // 2. POST /todos/sync with pinned sheet-a still sends sheet-a after refresh retry.
-    const item = makeTodo();
+    const item = makeTodo({ link: "https://example.invalid/item" });
     const syncCalls = mockFetch((url) => {
         if (url.startsWith(`${AUTH_PROXY_BASE}/auth/travel-split/refresh`)) {
             window.localStorage.setItem(SHEET_ID_STORAGE_KEY, SHEET_B);
@@ -407,11 +407,13 @@ test("AC3: pinned sheetId is always sent for GET /todos and POST /todos/sync, in
 
     const syncRes = await defaultTodoSyncTransport.syncTodos(
         SHEET_A,
-        [makeSyncCreateOp()],
+        [{ ...makeSyncCreateOp(), link: item.link }],
         { canReplayWrite: () => true },
     );
     assert.equal(syncRes.syncedAt, "2026-11-28T02:00:00.000Z");
-    assert.equal(syncRes.results.length, 1);
+    assert.equal(syncRes.results[0].item?.link, item.link);
+    assert.equal(JSON.parse(String(syncCalls[0].init?.body)).ops[0].link, item.link);
+    assert.equal(JSON.parse(String(syncCalls[2].init?.body)).ops[0].link, item.link);
     assert.equal(syncCalls.length, 3);
     assert.equal(new URL(syncCalls[0].url).pathname, "/todos/sync");
     assert.equal(new URL(syncCalls[0].url).searchParams.get("sheetId"), SHEET_A);
