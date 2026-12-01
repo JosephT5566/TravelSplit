@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
     DndContext,
@@ -359,13 +359,27 @@ function TodoListCard({
         collapseForReorder();
         saveCategoryOrder(moveTodoCategory(fullOrder, from, to, namedKeys));
     };
+    const dragStartTopRef = useRef<number | null>(null);
     const drag = useTodoCategoryDrag(moveCategory, (category) => {
+        const node = document.querySelector<HTMLElement>(`[data-todo-category="${CSS.escape(category)}"]`);
+        dragStartTopRef.current = node?.getBoundingClientRect().top ?? null;
         collapseForReorder();
         setDraggedCategory(category);
     }, () => {
+        dragStartTopRef.current = null;
         setOpenGroup(null);
         setDraggedCategory(null);
     });
+    const collapseOffsetY = drag.collapseOffsetY;
+    useLayoutEffect(() => {
+        if (!draggedCategory || dragStartTopRef.current == null) {
+            collapseOffsetY.current = 0;
+            return;
+        }
+        const node = document.querySelector<HTMLElement>(`[data-todo-category="${CSS.escape(draggedCategory)}"]`);
+        const afterTop = node?.getBoundingClientRect().top;
+        collapseOffsetY.current = afterTop == null ? 0 : dragStartTopRef.current - afterTop;
+    }, [collapseOffsetY, draggedCategory, groups, openGroup]);
     const overlayGroup = groups.find((group) => group.key === draggedCategory);
     const reduceMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
 
@@ -642,6 +656,7 @@ function TodoListCard({
                                                         <>
                                                             <div
                                                                 ref={drag.setGroupRef}
+                                                                data-todo-category={group.key}
                                                                 className={cn(
                                                                     "flex items-start bg-background/75",
                                                                     drag.isDragging && "bg-primary/10 ring-1 ring-inset ring-primary/50 [&>*]:opacity-0",

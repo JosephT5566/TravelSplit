@@ -150,24 +150,48 @@ test("my list accordion, sortable drag, and add drawer", async (t) => {
         await click(header("未分類"));
         assert.deepEqual(expanded(), []);
 
+        const bindLiveRects = () => {
+            const topOf = (row: HTMLElement) => {
+                let top = 0;
+                for (const current of doc.querySelectorAll<HTMLElement>("[data-todo-category]")) {
+                    if (current === row) return top;
+                    const panel = current.parentElement?.querySelector("ul");
+                    top += 44 + (panel && !panel.hidden ? 160 : 0);
+                }
+                return top;
+            };
+            for (const row of doc.querySelectorAll<HTMLElement>("[data-todo-category]")) {
+                Object.defineProperty(row, "getBoundingClientRect", {
+                    configurable: true,
+                    value: () => new window.DOMRect(0, topOf(row), 200, 44),
+                });
+            }
+        };
         await click(header("Travel"));
+        bindLiveRects();
         const grip = button("長按拖曳「Shopping」，或用方向鍵移動");
         assert.ok(grip);
+        const shoppingRow = doc.querySelector<HTMLElement>('[data-todo-category="Shopping"]');
+        assert.ok(shoppingRow);
+        const beforeTop = shoppingRow.getBoundingClientRect().top;
+        const startY = beforeTop + 22;
         const touch = (type: string, y: number) => act(async () => {
             const event = new window.TouchEvent(type, { bubbles: true, cancelable: true });
             Object.defineProperty(event, "touches", { value: type === "touchend" ? [] : [{ clientX: 20, clientY: y }] });
             grip.dispatchEvent(event);
         });
-        // jsdom has no layout. Supply the collapsed rects used by collision detection.
-        [...doc.querySelectorAll("h3")].forEach((el, index) => {
-            el.parentElement!.getBoundingClientRect = () => new window.DOMRect(0, index * 44, 200, 44);
-        });
-        await touch("touchstart", 66);
+        await touch("touchstart", startY);
         await act(async () => delay(320));
         assert.deepEqual(expanded(), []);
         assert.equal(fab.hidden, true);
-        await touch("touchmove", 22);
-        await touch("touchend", 22);
+        // After the open group above collapses, the finger is still at startY.
+        // Collision uses the post-collapse offset so a move onto Travel still hits it.
+        const travelRow = doc.querySelector<HTMLElement>('[data-todo-category="Travel"]');
+        assert.ok(travelRow);
+        const offsetY = beforeTop - shoppingRow.getBoundingClientRect().top;
+        const dropY = travelRow.getBoundingClientRect().top + 20 + offsetY;
+        await touch("touchmove", dropY);
+        await touch("touchend", dropY);
         await act(async () => delay(60));
         assert.deepEqual(expanded(), []);
         assert.equal(fab.hidden, false);
