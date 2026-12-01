@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { DndContext } from "@dnd-kit/core";
 import { isCancelledError } from "@tanstack/react-query";
 import { ChevronDown, GripVertical, Pencil } from "lucide-react";
 import { useToast } from "@/components/ui/toast";
@@ -43,7 +44,7 @@ import { TodoExportButton } from "./TodoExportButton";
 import { TodoRefreshButton } from "./TodoRefreshButton";
 import { TodoRow, type TodoRowEditUpdates } from "./TodoRow";
 import { TodoSyncStatusLine } from "./TodoSyncStatusLine";
-import { useTodoCategoryDrag } from "./useTodoCategoryDrag";
+import { useTodoCategoryDrag, useTodoCategoryDragGroup } from "./useTodoCategoryDrag";
 import {
     TodoEmptyState,
     TodoLoadErrorState,
@@ -52,6 +53,23 @@ import {
     TodoOfflineNoCacheState,
     TodoReadOnlyBanner,
 } from "./TodoStates";
+
+function TodoCategoryDragGroup({
+    category,
+    disabled,
+    children,
+}: {
+    category: string;
+    disabled: boolean;
+    children: (drag: ReturnType<typeof useTodoCategoryDragGroup>) => React.ReactNode;
+}) {
+    const drag = useTodoCategoryDragGroup(category, disabled);
+    return (
+        <div ref={drag.setGroupRef} className="border-t border-border first:border-t-0">
+            {children(drag)}
+        </div>
+    );
+}
 
 export type ReadOnlyTopActionContext = {
     items: TodoItem[];
@@ -589,151 +607,159 @@ function TodoListCard({
                     ) : (
                         <>
                             {showGroupHeaders ? (
-                                <div data-todo-category-list>
-                                    {groups.map((group, groupIndex) => {
-                                        const isCollapsed = collapsedGroups.has(
-                                            group.key,
-                                        );
-                                        const panelId = `${groupIdPrefix}-group-${groupIndex}`;
-                                        const isGroupDone =
-                                            group.total > 0 &&
-                                            group.completed === group.total;
+                                <DndContext {...drag}>
+                                    <div>
+                                        {groups.map((group, groupIndex) => {
+                                            const isCollapsed = collapsedGroups.has(
+                                                group.key,
+                                            );
+                                            const panelId = `${groupIdPrefix}-group-${groupIndex}`;
+                                            const isGroupDone =
+                                                group.total > 0 &&
+                                                group.completed === group.total;
 
-                                        return (
-                                            <div
-                                                key={
-                                                    group.isUncategorized
-                                                        ? "uncategorized"
-                                                        : `category:${group.key}`
-                                                }
-                                                data-todo-category={group.key}
-                                                className="border-t border-border first:border-t-0"
-                                            >
-                                                <div
-                                                    className={cn(
-                                                        "flex items-start bg-background/75",
-                                                        drag.dragging === group.key && "opacity-60",
-                                                        drag.target === group.key && drag.dragging !== group.key && "ring-2 ring-inset ring-primary",
-                                                    )}
+                                            return (
+                                                <TodoCategoryDragGroup
+                                                    key={
+                                                        group.isUncategorized
+                                                            ? "uncategorized"
+                                                            : `category:${group.key}`
+                                                    }
+                                                    category={group.key}
+                                                    disabled={!canEdit || group.isUncategorized || namedKeys.length < 2 || Boolean(rename)}
                                                 >
-                                                    <h3 className="m-0 min-w-0 flex-1">
-                                                        <button
-                                                            type="button"
-                                                            aria-expanded={
-                                                                !isCollapsed
-                                                            }
-                                                            aria-controls={panelId}
-                                                            onClick={() =>
-                                                                !drag.dragging && handleToggleGroup(
-                                                                    group.key,
-                                                                )
-                                                            }
-                                                            className={cn(
-                                                                "flex min-h-11 w-full items-center justify-between gap-2 bg-background/75 px-3.5 py-2 text-left transition-colors hover:bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary motion-reduce:transition-none",
-                                                                !isCollapsed &&
-                                                                    "border-b border-border/75",
-                                                            )}
-                                                        >
-                                                            <span className="flex min-w-0 flex-1 items-center gap-2">
-                                                                <ChevronDown
-                                                                    aria-hidden="true"
-                                                                    className={cn(
-                                                                        "size-4 shrink-0 text-text-main/62 transition-transform duration-150 forest:text-text-main/72 ocean:text-text-main/68 motion-reduce:transition-none",
-                                                                        isCollapsed &&
-                                                                            "-rotate-90",
-                                                                    )}
-                                                                />
-                                                                <span
-                                                                    className={cn(
-                                                                        "min-w-0 wrap-anywhere text-[13px] leading-[18px]",
-                                                                        group.isUncategorized
-                                                                            ? "font-semibold text-text-main/62 forest:text-text-main/72 ocean:text-text-main/68"
-                                                                            : "font-bold text-text-main",
-                                                                    )}
-                                                                >
-                                                                    {group.label}
-                                                                </span>
-                                                            </span>
-                                                            <span
+                                                    {(drag) => (
+                                                        <>
+                                                            <div
                                                                 className={cn(
-                                                                    "shrink-0 text-xs font-semibold tabular-nums",
-                                                                    isGroupDone
-                                                                        ? "text-primary"
-                                                                        : "text-text-main/62 forest:text-text-main/72 ocean:text-text-main/68",
+                                                                    "flex items-start bg-background/75",
+                                                                    drag.isDragging && "opacity-60",
+                                                                    drag.isDropTarget && "ring-2 ring-inset ring-primary",
                                                                 )}
                                                             >
-                                                                {group.completed}/
-                                                                {group.total}
-                                                            </span>
-                                                        </button>
-                                                    </h3>
-                                                    {canEdit && !group.isUncategorized && (
-                                                        <>
-                                                            <button
-                                                                type="button"
-                                                                aria-label={`重新命名「${group.label}」`}
-                                                                disabled={renaming || Boolean(drag.dragging)}
-                                                                onClick={() => setRename({ from: group.key, draft: group.label })}
-                                                                className="grid size-11 shrink-0 place-items-center rounded-lg text-text-main hover:bg-background focus-visible:outline-2 focus-visible:outline-primary"
-                                                            >
-                                                                <Pencil aria-hidden="true" className="size-4" />
-                                                            </button>
-                                                            {namedKeys.length > 1 && (
-                                                                <button
-                                                                    type="button"
-                                                                    aria-label={`長按拖曳「${group.label}」，或用方向鍵移動`}
-                                                                    disabled={Boolean(rename)}
-                                                                    className={cn("grid size-11 shrink-0 select-none place-items-center rounded-lg text-text-main hover:bg-background focus-visible:outline-2 focus-visible:outline-primary", drag.dragging && "touch-none")}
-                                                                    {...drag.handleProps(group.key)}
-                                                                    onKeyDown={(event) => {
-                                                                        if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
-                                                                        event.preventDefault();
-                                                                        const index = namedKeys.indexOf(group.key);
-                                                                        const to = namedKeys[index + (event.key === "ArrowUp" ? -1 : 1)];
-                                                                        if (to) saveCategoryOrder(moveTodoCategory(fullOrder, group.key, to, namedKeys));
-                                                                    }}
-                                                                >
-                                                                    <GripVertical aria-hidden="true" className="size-4" />
-                                                                </button>
+                                                                <h3 className="m-0 min-w-0 flex-1">
+                                                                    <button
+                                                                        type="button"
+                                                                        aria-expanded={
+                                                                            !isCollapsed
+                                                                        }
+                                                                        aria-controls={panelId}
+                                                                        onClick={() =>
+                                                                            !drag.dragInProgress && handleToggleGroup(
+                                                                                group.key,
+                                                                            )
+                                                                        }
+                                                                        className={cn(
+                                                                            "flex min-h-11 w-full items-center justify-between gap-2 bg-background/75 px-3.5 py-2 text-left transition-colors hover:bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary motion-reduce:transition-none",
+                                                                            !isCollapsed &&
+                                                                                "border-b border-border/75",
+                                                                        )}
+                                                                    >
+                                                                        <span className="flex min-w-0 flex-1 items-center gap-2">
+                                                                            <ChevronDown
+                                                                                aria-hidden="true"
+                                                                                className={cn(
+                                                                                    "size-4 shrink-0 text-text-main/62 transition-transform duration-150 forest:text-text-main/72 ocean:text-text-main/68 motion-reduce:transition-none",
+                                                                                    isCollapsed &&
+                                                                                        "-rotate-90",
+                                                                                )}
+                                                                            />
+                                                                            <span
+                                                                                className={cn(
+                                                                                    "min-w-0 wrap-anywhere text-[13px] leading-[18px]",
+                                                                                    group.isUncategorized
+                                                                                        ? "font-semibold text-text-main/62 forest:text-text-main/72 ocean:text-text-main/68"
+                                                                                        : "font-bold text-text-main",
+                                                                                )}
+                                                                            >
+                                                                                {group.label}
+                                                                            </span>
+                                                                        </span>
+                                                                        <span
+                                                                            className={cn(
+                                                                                "shrink-0 text-xs font-semibold tabular-nums",
+                                                                                isGroupDone
+                                                                                    ? "text-primary"
+                                                                                    : "text-text-main/62 forest:text-text-main/72 ocean:text-text-main/68",
+                                                                            )}
+                                                                        >
+                                                                            {group.completed}/
+                                                                            {group.total}
+                                                                        </span>
+                                                                    </button>
+                                                                </h3>
+                                                                {canEdit && !group.isUncategorized && (
+                                                                    <>
+                                                                        <button
+                                                                            type="button"
+                                                                            aria-label={`重新命名「${group.label}」`}
+                                                                            disabled={renaming || drag.dragInProgress}
+                                                                            onClick={() => setRename({ from: group.key, draft: group.label })}
+                                                                            className="grid size-11 shrink-0 place-items-center rounded-lg text-text-main hover:bg-background focus-visible:outline-2 focus-visible:outline-primary"
+                                                                        >
+                                                                            <Pencil aria-hidden="true" className="size-4" />
+                                                                        </button>
+                                                                        {namedKeys.length > 1 && (
+                                                                            <button
+                                                                                type="button"
+                                                                                aria-label={`長按拖曳「${group.label}」，或用方向鍵移動`}
+                                                                                disabled={Boolean(rename)}
+                                                                                className="grid size-11 shrink-0 touch-none select-none place-items-center rounded-lg text-text-main hover:bg-background focus-visible:outline-2 focus-visible:outline-primary [-webkit-touch-callout:none]"
+                                                                                ref={drag.setHandleRef}
+                                                                                {...drag.listeners}
+                                                                                onContextMenu={(event) => event.preventDefault()}
+                                                                                onKeyDown={(event) => {
+                                                                                    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+                                                                                    event.preventDefault();
+                                                                                    const index = namedKeys.indexOf(group.key);
+                                                                                    const to = namedKeys[index + (event.key === "ArrowUp" ? -1 : 1)];
+                                                                                    if (to) saveCategoryOrder(moveTodoCategory(fullOrder, group.key, to, namedKeys));
+                                                                                }}
+                                                                            >
+                                                                                <GripVertical aria-hidden="true" className="size-4" />
+                                                                            </button>
+                                                                        )}
+                                                                    </>
+                                                                )}
+                                                            </div>
+                                                            {canEdit && rename?.from === group.key && (
+                                                                <form onSubmit={submitRename} className="px-3 py-2">
+                                                                    <div className="flex flex-wrap items-center gap-2">
+                                                                        <input
+                                                                            autoFocus
+                                                                            aria-label="新分類名稱"
+                                                                            aria-invalid={Boolean(rename.error)}
+                                                                            value={rename.draft}
+                                                                            disabled={renaming}
+                                                                            onChange={(event) => setRename({ from: group.key, draft: event.target.value })}
+                                                                            onKeyDown={(event) => {
+                                                                                if (event.key === "Escape" && !event.nativeEvent.isComposing && !renaming) setRename(null);
+                                                                            }}
+                                                                            className="min-h-11 min-w-0 flex-1 rounded-lg border border-border bg-surface px-2 text-base focus-visible:outline-2 focus-visible:outline-primary"
+                                                                        />
+                                                                        <button type="submit" disabled={renaming} className="min-h-11 rounded-lg bg-primary px-3 text-sm font-semibold text-primary-foreground">儲存</button>
+                                                                        <button type="button" disabled={renaming} onClick={() => setRename(null)} className="min-h-11 rounded-lg border border-border px-3 text-sm">取消</button>
+                                                                    </div>
+                                                                    {rename.error && <p role="alert" className="mt-1 text-xs text-red-700 forest:text-red-200">{rename.error}</p>}
+                                                                </form>
                                                             )}
+
+                                                            <ul
+                                                                id={panelId}
+                                                                hidden={isCollapsed}
+                                                                className="divide-y divide-border/75"
+                                                            >
+                                                                {group.items.map(
+                                                                    renderTodoRow,
+                                                                )}
+                                                            </ul>
                                                         </>
                                                     )}
-                                                </div>
-                                                {canEdit && rename?.from === group.key && (
-                                                    <form onSubmit={submitRename} className="px-3 py-2">
-                                                        <div className="flex flex-wrap items-center gap-2">
-                                                            <input
-                                                                autoFocus
-                                                                aria-label="新分類名稱"
-                                                                aria-invalid={Boolean(rename.error)}
-                                                                value={rename.draft}
-                                                                disabled={renaming}
-                                                                onChange={(event) => setRename({ from: group.key, draft: event.target.value })}
-                                                                onKeyDown={(event) => {
-                                                                    if (event.key === "Escape" && !event.nativeEvent.isComposing && !renaming) setRename(null);
-                                                                }}
-                                                                className="min-h-11 min-w-0 flex-1 rounded-lg border border-border bg-surface px-2 text-base focus-visible:outline-2 focus-visible:outline-primary"
-                                                            />
-                                                            <button type="submit" disabled={renaming} className="min-h-11 rounded-lg bg-primary px-3 text-sm font-semibold text-primary-foreground">儲存</button>
-                                                            <button type="button" disabled={renaming} onClick={() => setRename(null)} className="min-h-11 rounded-lg border border-border px-3 text-sm">取消</button>
-                                                        </div>
-                                                        {rename.error && <p role="alert" className="mt-1 text-xs text-red-700 forest:text-red-200">{rename.error}</p>}
-                                                    </form>
-                                                )}
-
-                                                <ul
-                                                    id={panelId}
-                                                    hidden={isCollapsed}
-                                                    className="divide-y divide-border/75"
-                                                >
-                                                    {group.items.map(
-                                                        renderTodoRow,
-                                                    )}
-                                                </ul>
-                                            </div>
-                                        );
-                                    })}
-                                </div>
+                                                </TodoCategoryDragGroup>
+                                            );
+                                        })}
+                                    </div>
+                                </DndContext>
                             ) : (
                                 <ul className="divide-y divide-border/75">
                                     {sortedTodos.map(renderTodoRow)}
