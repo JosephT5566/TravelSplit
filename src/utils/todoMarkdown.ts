@@ -56,8 +56,8 @@ export function formatTodosAsMarkdown(
             const marker = item.checked ? "x" : " ";
             const text = escapeMarkdownText(item.text);
             const link = validateTodoLink(item.link);
-            const destination = link?.replace(/[\s()<>\\]/g, (char) =>
-                char === "(" ? "%28" : char === ")" ? "%29" : encodeURIComponent(char),
+            const destination = link?.replace(/[\s()<>\\&]/g, (char) =>
+                char === "(" ? "%28" : char === ")" ? "%29" : char === "&" ? "%26" : encodeURIComponent(char),
             );
             lines.push(`- [${marker}] ${destination ? `[${text}](${destination})` : text}`);
         }

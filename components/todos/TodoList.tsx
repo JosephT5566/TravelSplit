@@ -683,7 +683,7 @@ function TodoListCard({
                                                                     type="button"
                                                                     aria-label={`長按拖曳「${group.label}」，或用方向鍵移動`}
                                                                     disabled={Boolean(rename)}
-                                                                    className="grid size-11 shrink-0 touch-none select-none place-items-center rounded-lg text-text-main hover:bg-background focus-visible:outline-2 focus-visible:outline-primary"
+                                                                    className={cn("grid size-11 shrink-0 select-none place-items-center rounded-lg text-text-main hover:bg-background focus-visible:outline-2 focus-visible:outline-primary", drag.dragging && "touch-none")}
                                                                     {...drag.handleProps(group.key)}
                                                                     onKeyDown={(event) => {
                                                                         if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;

@@ -49,6 +49,14 @@ test("Markdown escapes link text and encodes destination punctuation and spaces"
     assert.match(markdown, /- \[ \] 未整理\n/);
 });
 
+test("Markdown percent-encodes ampersands so CommonMark does not rewrite character references", () => {
+    const markdown = formatTodosAsMarkdown([
+        { text: "商品", checked: false, category: "購物", createdAt: "2026-12-01", link: "https://example.com/?a=1&copy;=2" },
+    ], { ownerDisplayName: "我" });
+    assert.match(markdown, /\(https:\/\/example\.com\/\?a=1%26copy;=2\)/);
+    assert.doesNotMatch(markdown, /\?a=1&copy;=2/);
+});
+
 test("rename plans distinguish invalid, no-op, new name and merge confirmation", () => {
     const names = ["Travel", "Shopping"];
     assert.equal(planTodoCategoryRename("Travel", "未分類", items, names).kind, "invalid");
