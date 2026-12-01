@@ -1,3 +1,4 @@
+import { validateTodoLink } from "./todoLink.ts";
 import {
     groupTodosByCategory,
     sanitizeTodoLineBreaks,
@@ -7,11 +8,13 @@ export type TodoMarkdownItem = {
     text: string;
     checked: boolean;
     category?: string;
+    link?: string;
     createdAt: string;
 };
 
 export type FormatTodosAsMarkdownOptions = {
     ownerDisplayName: string;
+    categoryOrder?: readonly string[];
 };
 
 const MARKDOWN_SPECIAL_CHAR_PATTERN = /[\\`*_[\]#<>~|]/g;
@@ -33,13 +36,13 @@ export function escapeMarkdownText(raw: string): string {
  */
 export function formatTodosAsMarkdown(
     items: readonly TodoMarkdownItem[],
-    { ownerDisplayName }: FormatTodosAsMarkdownOptions,
+    { ownerDisplayName, categoryOrder }: FormatTodosAsMarkdownOptions,
 ): string {
     const trimmedOwner = sanitizeTodoLineBreaks(ownerDisplayName).trim();
     const safeOwnerName = trimmedOwner || "我";
     const title = `## ${escapeMarkdownText(safeOwnerName)} 的待辦清單`;
 
-    const groups = groupTodosByCategory(items);
+    const groups = groupTodosByCategory(items, categoryOrder);
     if (groups.length === 0) {
         return `${title}\n`;
     }
@@ -51,7 +54,12 @@ export function formatTodosAsMarkdown(
         }
         for (const item of group.items) {
             const marker = item.checked ? "x" : " ";
-            lines.push(`- [${marker}] ${escapeMarkdownText(item.text)}`);
+            const text = escapeMarkdownText(item.text);
+            const link = validateTodoLink(item.link);
+            const destination = link?.replace(/[\s()<>\\]/g, (char) =>
+                char === "(" ? "%28" : char === ")" ? "%29" : encodeURIComponent(char),
+            );
+            lines.push(`- [${marker}] ${destination ? `[${text}](${destination})` : text}`);
         }
         return lines.join("\n");
     });

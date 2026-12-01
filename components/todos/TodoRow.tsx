@@ -1,5 +1,8 @@
 "use client";
 
+import { validateTodoLink } from "@/src/utils/todoLink";
+import { TodoLinkInput, TodoExternalLink } from "./TodoLink";
+
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
     Check,
@@ -35,6 +38,7 @@ export type TodoRowMode = "normal" | "edit" | "delete";
 export type TodoRowEditUpdates = {
     text?: string;
     category?: string;
+    link?: string;
 };
 
 interface TodoRowProps {
@@ -71,6 +75,9 @@ function TodoEditRow({
     onCancel: () => void;
     onSave: (updates: TodoRowEditUpdates) => Promise<string | null>;
 }) {
+    const initialLink = validateTodoLink(item.link) ?? "";
+    const [linkDraft, setLinkDraft] = useState(initialLink);
+    const [linkError, setLinkError] = useState(false);
     const initialCategory = normalizeTodoCategory(item.category);
     const [draft, setDraft] = useState(item.text);
     const [selectedCategory, setSelectedCategory] = useState(initialCategory);
@@ -158,7 +165,12 @@ function TodoEditRow({
             }
         }
 
-        if (!textChanged && !categoryChanged) {
+        const link = validateTodoLink(linkDraft);
+        if (link === null) {
+            setLinkError(true);
+            return;
+        }
+        if (!textChanged && !categoryChanged && link === initialLink) {
             onCancel();
             return;
         }
@@ -170,6 +182,7 @@ function TodoEditRow({
         if (categoryChanged) {
             updates.category = nextCategory;
         }
+        if (link !== initialLink) updates.link = link;
 
         savingRef.current = true;
         setIsSaving(true);
@@ -265,6 +278,16 @@ function TodoEditRow({
                         ? "border-red-600 focus-visible:ring-red-600/20 forest:border-red-400"
                         : "border-primary focus-visible:ring-primary/25",
                 )}
+            />
+            <TodoLinkInput
+                value={linkDraft}
+                invalid={linkError}
+                disabled={inputsDisabled}
+                onKeyDown={handleCategoryKeyDown}
+                onChange={(value) => {
+                    setLinkDraft(value);
+                    setLinkError(false);
+                }}
             />
 
             <div
@@ -710,6 +733,7 @@ export function TodoRow({
                         </span>
                         {item.text}
                     </span>
+                    <TodoExternalLink item={item} />
                 </div>
             </li>
         );
@@ -760,6 +784,7 @@ export function TodoRow({
                     {item.text}
                 </button>
 
+                <TodoExternalLink item={item} />
                 <TodoRowSyncDot
                     syncStatus={syncStatus}
                     syncError={syncError}

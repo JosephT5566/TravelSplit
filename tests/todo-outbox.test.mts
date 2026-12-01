@@ -1710,3 +1710,37 @@ test("reconcileSyncFailure and reconcileSyncResponse emit explicit revert patch 
         checked: false,
     });
 });
+
+test("link-only updates, clearing and reverting links follow field-level merge rules", () => {
+    const base = makeTodo({ link: "https://example.com/old" });
+    const patch = (entry: TodoOutboxEntry | null, link: string) =>
+        applyLocalChange(entry ?? undefined, { type: "patch", id: base.id, patch: { link } }, base);
+    const edited = patch(null, " https://Example.com/new ");
+    assert.deepEqual(edited?.patch, { link: "https://Example.com/new" });
+    assert.equal(patch(edited, base.link!), null);
+    assert.equal(patch(null, "www.example.com"), null);
+    const cleared = patch(edited, " ");
+    assert.deepEqual(cleared?.patch, { link: "" });
+    const { batches } = buildSyncBatches([cleared!], { generateOpId: () => "clear-link" });
+    assert.deepEqual(batches[0].ops[0], { id: base.id, type: "update", opId: "clear-link", link: "" });
+    assert.deepEqual(batches[0].sent[0].sentFields, ["link"]);
+});
+
+test("link edits fold into an offline create and rebase after an in-flight create", () => {
+    const base = makeTodo({ link: "https://example.com/first" });
+    const created = applyLocalChange(undefined, {
+        type: "create", id: base.id, text: base.text, category: base.category, link: base.link,
+    })!;
+    const { batches } = buildSyncBatches([created], { generateOpId: () => "create-link" });
+    const op = batches[0].ops[0];
+    assert.equal(op.type === "create" && op.link, base.link);
+    const inflight = { ...created, status: "inflight" as const };
+    const edited = applyLocalChange(inflight, {
+        type: "patch", id: base.id, patch: { link: "" },
+    })!;
+    const reconciled = reconcileSyncResponse([], [edited], batches[0].sent, {
+        syncedAt: base.updatedAt,
+        results: [{ id: base.id, opId: "create-link", status: "applied", item: base }],
+    });
+    assert.deepEqual(reconciled.entries[0].patch, { link: "" });
+});

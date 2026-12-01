@@ -2,13 +2,21 @@
 
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { isCancelledError } from "@tanstack/react-query";
-import { ChevronDown, Pencil } from "lucide-react";
+import { ChevronDown, GripVertical, Pencil } from "lucide-react";
 import { useToast } from "@/components/ui/toast";
 import { cn } from "@/lib/utils";
 import { useOnlineStatus } from "@/src/hooks/useOnlineStatus";
+import { useTodoCategoryOrder } from "@/src/hooks/useTodoCategoryOrder";
 import { useTodoView } from "@/src/hooks/useTodoView";
 import { useAuthActions } from "@/src/stores/AuthStore";
 import type { TodoItem } from "@/src/types";
+import {
+    appendTodoCategories,
+    moveTodoCategory,
+    renameInTodoCategoryOrder,
+    todoCategoryOrderKey,
+} from "@/src/utils/todoCategoryOrder";
+import { applyTodoCategoryRename, planTodoCategoryRename } from "@/src/utils/todoCategoryRename";
 import {
     getCompletionStats,
     getTodoCategories,
@@ -35,6 +43,7 @@ import { TodoExportButton } from "./TodoExportButton";
 import { TodoRefreshButton } from "./TodoRefreshButton";
 import { TodoRow, type TodoRowEditUpdates } from "./TodoRow";
 import { TodoSyncStatusLine } from "./TodoSyncStatusLine";
+import { useTodoCategoryDrag } from "./useTodoCategoryDrag";
 import {
     TodoEmptyState,
     TodoLoadErrorState,
@@ -93,7 +102,10 @@ interface TodoListCardProps {
     error: unknown;
     isFetching: boolean;
     onRetry: () => void;
-    onCreate: (text: string, category?: string) => Promise<unknown>;
+    onCreate: (text: string, category?: string, checked?: boolean, link?: string) => Promise<unknown>;
+    onRename: (from: string, to: string, ids: readonly string[]) => Promise<number>;
+    categoryOrder: readonly string[];
+    saveCategoryOrder: (order: string[]) => void;
     onUpdate: (id: string, patch: TodoOutboxPatch) => Promise<unknown>;
     onRemove: (id: string) => Promise<unknown>;
     onRetryItem: (id: string) => void;
@@ -121,6 +133,9 @@ function TodoListCard({
     isFetching,
     onRetry,
     onCreate,
+    onRename,
+    categoryOrder,
+    saveCategoryOrder,
     onUpdate,
     onRemove,
     onRetryItem,
@@ -144,13 +159,17 @@ function TodoListCard({
     const deleteButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 
     const groups = useMemo(
-        () => groupTodosByCategory(sortedTodos),
-        [sortedTodos],
+        () => groupTodosByCategory(sortedTodos, categoryOrder),
+        [sortedTodos, categoryOrder],
     );
     const showGroupHeaders = groups.some((group) => group.showHeader);
     const existingCategories = useMemo(
-        () => (canEdit ? getTodoCategories(sortedTodos) : []),
-        [canEdit, sortedTodos],
+        () => {
+            if (!canEdit) return [];
+            const names = new Set(getTodoCategories(sortedTodos));
+            return groups.map((group) => group.key).filter((name) => names.has(name));
+        },
+        [canEdit, groups, sortedTodos],
     );
 
     const updateActiveRowAction = useCallback(
@@ -298,12 +317,63 @@ function TodoListCard({
         });
     }, [groups, showGroupHeaders]);
 
+    const [rename, setRename] = useState<{ from: string; draft: string; error?: string } | null>(null);
+    const [renaming, setRenaming] = useState(false);
+    const namedKeys = groups.map((group) => group.key).filter(Boolean);
+    const fullOrder = appendTodoCategories(categoryOrder, namedKeys);
+    const drag = useTodoCategoryDrag((from, to) => {
+        if (!renaming && !rename) {
+            saveCategoryOrder(moveTodoCategory(fullOrder, from, to, namedKeys));
+        }
+    });
+
+    useEffect(() => {
+        if (rename && !renaming && !groups.some((group) => group.key === rename.from)) {
+            setRename(null);
+        }
+    }, [groups, rename, renaming]);
+
+    const submitRename = async (event: React.FormEvent<HTMLFormElement>) => {
+        event.preventDefault();
+        if (!rename || renaming) return;
+        const { from, draft } = rename;
+        const plan = planTodoCategoryRename(from, draft, sortedTodos, namedKeys);
+        if (plan.kind === "invalid") {
+            setRename({ ...rename, error: "請輸入 1 至 30 字，且不可使用「未分類」" });
+            return;
+        }
+        if (plan.kind === "unchanged") {
+            setRename(null);
+            return;
+        }
+        const ids = groups.find((group) => group.key === from)?.items.map((item) => item.id) ?? [];
+        setRenaming(true);
+        try {
+            const count = await applyTodoCategoryRename(
+                plan,
+                (message) => window.confirm(message),
+                () => onRename(from, plan.to, ids),
+            );
+            if (count === null) return;
+            if (count) {
+                saveCategoryOrder(renameInTodoCategoryOrder(fullOrder, from, plan.to, plan.targetCount > 0));
+                expandGroup(plan.to);
+                showToast({ kind: "success", message: `已將 ${count} 項從「${from}」改為「${plan.to}」` });
+            }
+            setRename(null);
+        } catch {
+            showToast({ kind: "error", message: "無法重新命名分類，請再試一次" });
+        } finally {
+            setRenaming(false);
+        }
+    };
+
     const handleAdd = useCallback(
-        async (text: string, category: string): Promise<boolean> => {
+        async (text: string, category: string, link: string): Promise<boolean> => {
             if (!canEdit) return false;
             const normalizedCategory = normalizeTodoCategory(category);
             if (!normalizedCategory) return false;
-            await onCreate(text, normalizedCategory);
+            await onCreate(text, normalizedCategory, false, link);
             expandGroup(normalizedCategory);
             showToast({ kind: "success", message: "已新增待辦" });
             return true;
@@ -519,7 +589,7 @@ function TodoListCard({
                     ) : (
                         <>
                             {showGroupHeaders ? (
-                                <div>
+                                <div data-todo-category-list>
                                     {groups.map((group, groupIndex) => {
                                         const isCollapsed = collapsedGroups.has(
                                             group.key,
@@ -536,59 +606,120 @@ function TodoListCard({
                                                         ? "uncategorized"
                                                         : `category:${group.key}`
                                                 }
+                                                data-todo-category={group.key}
                                                 className="border-t border-border first:border-t-0"
                                             >
-                                                <h3 className="m-0">
-                                                    <button
-                                                        type="button"
-                                                        aria-expanded={
-                                                            !isCollapsed
-                                                        }
-                                                        aria-controls={panelId}
-                                                        onClick={() =>
-                                                            handleToggleGroup(
-                                                                group.key,
-                                                            )
-                                                        }
-                                                        className={cn(
-                                                            "flex min-h-11 w-full items-center justify-between gap-2 bg-background/75 px-3.5 py-2 text-left transition-colors hover:bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary motion-reduce:transition-none",
-                                                            !isCollapsed &&
-                                                                "border-b border-border/75",
-                                                        )}
-                                                    >
-                                                        <span className="flex min-w-0 flex-1 items-center gap-2">
-                                                            <ChevronDown
-                                                                aria-hidden="true"
-                                                                className={cn(
-                                                                    "size-4 shrink-0 text-text-main/62 transition-transform duration-150 forest:text-text-main/72 ocean:text-text-main/68 motion-reduce:transition-none",
-                                                                    isCollapsed &&
-                                                                        "-rotate-90",
-                                                                )}
-                                                            />
-                                                            <span
-                                                                className={cn(
-                                                                    "min-w-0 wrap-anywhere text-[13px] leading-[18px]",
-                                                                    group.isUncategorized
-                                                                        ? "font-semibold text-text-main/62 forest:text-text-main/72 ocean:text-text-main/68"
-                                                                        : "font-bold text-text-main",
-                                                                )}
-                                                            >
-                                                                {group.label}
-                                                            </span>
-                                                        </span>
-                                                        <span
+                                                <div
+                                                    className={cn(
+                                                        "flex items-start bg-background/75",
+                                                        drag.dragging === group.key && "opacity-60",
+                                                        drag.target === group.key && drag.dragging !== group.key && "ring-2 ring-inset ring-primary",
+                                                    )}
+                                                >
+                                                    <h3 className="m-0 min-w-0 flex-1">
+                                                        <button
+                                                            type="button"
+                                                            aria-expanded={
+                                                                !isCollapsed
+                                                            }
+                                                            aria-controls={panelId}
+                                                            onClick={() =>
+                                                                !drag.dragging && handleToggleGroup(
+                                                                    group.key,
+                                                                )
+                                                            }
                                                             className={cn(
-                                                                "shrink-0 text-xs font-semibold tabular-nums",
-                                                                isGroupDone
-                                                                    ? "text-primary"
-                                                                    : "text-text-main/62 forest:text-text-main/72 ocean:text-text-main/68",
+                                                                "flex min-h-11 w-full items-center justify-between gap-2 bg-background/75 px-3.5 py-2 text-left transition-colors hover:bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary motion-reduce:transition-none",
+                                                                !isCollapsed &&
+                                                                    "border-b border-border/75",
                                                             )}
                                                         >
-                                                            {group.completed}/
-                                                            {group.total}
-                                                        </span>
-                                                    </button>
-                                                </h3>
+                                                            <span className="flex min-w-0 flex-1 items-center gap-2">
+                                                                <ChevronDown
+                                                                    aria-hidden="true"
+                                                                    className={cn(
+                                                                        "size-4 shrink-0 text-text-main/62 transition-transform duration-150 forest:text-text-main/72 ocean:text-text-main/68 motion-reduce:transition-none",
+                                                                        isCollapsed &&
+                                                                            "-rotate-90",
+                                                                    )}
+                                                                />
+                                                                <span
+                                                                    className={cn(
+                                                                        "min-w-0 wrap-anywhere text-[13px] leading-[18px]",
+                                                                        group.isUncategorized
+                                                                            ? "font-semibold text-text-main/62 forest:text-text-main/72 ocean:text-text-main/68"
+                                                                            : "font-bold text-text-main",
+                                                                    )}
+                                                                >
+                                                                    {group.label}
+                                                                </span>
+                                                            </span>
+                                                            <span
+                                                                className={cn(
+                                                                    "shrink-0 text-xs font-semibold tabular-nums",
+                                                                    isGroupDone
+                                                                        ? "text-primary"
+                                                                        : "text-text-main/62 forest:text-text-main/72 ocean:text-text-main/68",
+                                                                )}
+                                                            >
+                                                                {group.completed}/
+                                                                {group.total}
+                                                            </span>
+                                                        </button>
+                                                    </h3>
+                                                    {canEdit && !group.isUncategorized && (
+                                                        <>
+                                                            <button
+                                                                type="button"
+                                                                aria-label={`重新命名「${group.label}」`}
+                                                                disabled={renaming || Boolean(drag.dragging)}
+                                                                onClick={() => setRename({ from: group.key, draft: group.label })}
+                                                                className="grid size-11 shrink-0 place-items-center rounded-lg text-text-main hover:bg-background focus-visible:outline-2 focus-visible:outline-primary"
+                                                            >
+                                                                <Pencil aria-hidden="true" className="size-4" />
+                                                            </button>
+                                                            {namedKeys.length > 1 && (
+                                                                <button
+                                                                    type="button"
+                                                                    aria-label={`長按拖曳「${group.label}」，或用方向鍵移動`}
+                                                                    disabled={Boolean(rename)}
+                                                                    className="grid size-11 shrink-0 touch-none select-none place-items-center rounded-lg text-text-main hover:bg-background focus-visible:outline-2 focus-visible:outline-primary"
+                                                                    {...drag.handleProps(group.key)}
+                                                                    onKeyDown={(event) => {
+                                                                        if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+                                                                        event.preventDefault();
+                                                                        const index = namedKeys.indexOf(group.key);
+                                                                        const to = namedKeys[index + (event.key === "ArrowUp" ? -1 : 1)];
+                                                                        if (to) saveCategoryOrder(moveTodoCategory(fullOrder, group.key, to, namedKeys));
+                                                                    }}
+                                                                >
+                                                                    <GripVertical aria-hidden="true" className="size-4" />
+                                                                </button>
+                                                            )}
+                                                        </>
+                                                    )}
+                                                </div>
+                                                {canEdit && rename?.from === group.key && (
+                                                    <form onSubmit={submitRename} className="px-3 py-2">
+                                                        <div className="flex flex-wrap items-center gap-2">
+                                                            <input
+                                                                autoFocus
+                                                                aria-label="新分類名稱"
+                                                                aria-invalid={Boolean(rename.error)}
+                                                                value={rename.draft}
+                                                                disabled={renaming}
+                                                                onChange={(event) => setRename({ from: group.key, draft: event.target.value })}
+                                                                onKeyDown={(event) => {
+                                                                    if (event.key === "Escape" && !event.nativeEvent.isComposing && !renaming) setRename(null);
+                                                                }}
+                                                                className="min-h-11 min-w-0 flex-1 rounded-lg border border-border bg-surface px-2 text-base focus-visible:outline-2 focus-visible:outline-primary"
+                                                            />
+                                                            <button type="submit" disabled={renaming} className="min-h-11 rounded-lg bg-primary px-3 text-sm font-semibold text-primary-foreground">儲存</button>
+                                                            <button type="button" disabled={renaming} onClick={() => setRename(null)} className="min-h-11 rounded-lg border border-border px-3 text-sm">取消</button>
+                                                        </div>
+                                                        {rename.error && <p role="alert" className="mt-1 text-xs text-red-700 forest:text-red-200">{rename.error}</p>}
+                                                    </form>
+                                                )}
 
                                                 <ul
                                                     id={panelId}
@@ -684,6 +815,15 @@ export function TodoList({
     const sortedTodos = useMemo(
         () => (todoView.items ? sortTodos(todoView.items) : []),
         [todoView.items],
+    );
+
+    const defaultCategories = useMemo(
+        () => canEdit ? groupTodosByCategory(sortedTodos).map((group) => group.key).filter(Boolean) : [],
+        [canEdit, sortedTodos],
+    );
+    const { order: categoryOrder, save: saveCategoryOrder } = useTodoCategoryOrder(
+        canEdit ? todoCategoryOrderKey(sheetId, ownerEmail) : null,
+        defaultCategories,
     );
 
     const hasData = todoView.items !== undefined;
@@ -962,6 +1102,7 @@ export function TodoList({
                         <TodoExportButton
                             key={JSON.stringify([sheetId, ownerEmail])}
                             items={sortedTodos}
+                            categoryOrder={categoryOrder}
                             ownerDisplayName={ownerName?.trim() || "我"}
                         />
                     )}
@@ -1011,6 +1152,9 @@ export function TodoList({
                 error={todoView.error}
                 isFetching={todoView.isFetching}
                 onCreate={todoView.create}
+                onRename={todoView.renameCategory}
+                categoryOrder={categoryOrder}
+                saveCategoryOrder={saveCategoryOrder}
                 onUpdate={todoView.update}
                 onRemove={todoView.remove}
                 onRetryItem={handleRetryItem}

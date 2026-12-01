@@ -126,6 +126,7 @@ export type TodoItem = {
     text: string;
     checked: boolean;
     category?: string;
+    link?: string;
     createdAt: string;
     updatedAt: string;
 };
@@ -134,6 +135,7 @@ export type CreateTodoItemInput = {
     text: string;
     checked?: boolean;
     category?: string;
+    link?: string;
 };
 
 export type CreateTodosResponse = {
@@ -145,6 +147,7 @@ export type UpdateTodoRequest = {
     text?: string;
     checked?: boolean;
     category?: string;
+    link?: string;
 };
 
 export type UpdateTodoResponse = {

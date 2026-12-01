@@ -18,11 +18,13 @@ import { formatTodosAsMarkdown } from "@/src/utils/todoMarkdown";
 export interface TodoExportButtonProps {
     items: readonly TodoItem[];
     ownerDisplayName: string;
+    categoryOrder?: readonly string[];
 }
 
 export function TodoExportButton({
     items,
     ownerDisplayName,
+    categoryOrder,
 }: TodoExportButtonProps) {
     const showToast = useToast();
     const buttonRef = useRef<HTMLButtonElement>(null);
@@ -35,6 +37,7 @@ export function TodoExportButton({
         try {
             const markdown = formatTodosAsMarkdown(items, {
                 ownerDisplayName,
+                categoryOrder,
             });
             const result = await copyTextToClipboard(markdown);
             if (result === "ok") {

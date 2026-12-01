@@ -1,3 +1,4 @@
+import { validateTodoLink } from "./todoLink.ts";
 import type { TodoItem } from "../types.ts";
 import { normalizeTodoCategory, normalizeTodoText } from "./todoList.ts";
 
@@ -26,6 +27,7 @@ export type TodoOutboxFields = {
     text: string;
     checked: boolean;
     category: string;
+    link?: string;
 };
 
 export type TodoOutboxPatch = Partial<TodoOutboxFields>;
@@ -66,6 +68,7 @@ export type TodoLocalChange =
           text: string;
           checked?: boolean;
           category?: string;
+          link?: string;
           createdAt?: string;
       }
     | {
@@ -75,6 +78,7 @@ export type TodoLocalChange =
               text?: string;
               checked?: boolean;
               category?: string;
+              link?: string;
           };
       }
     | {
@@ -89,6 +93,7 @@ export type TodoSyncCreateOp = {
     text: string;
     checked: boolean;
     category: string;
+    link?: string;
 };
 
 export type TodoSyncUpdateOp = {
@@ -98,6 +103,7 @@ export type TodoSyncUpdateOp = {
     text?: string;
     checked?: boolean;
     category?: string;
+    link?: string;
 };
 
 export type TodoSyncDeleteOp = {
@@ -391,15 +397,17 @@ export function isValidClientTodoId(id: string): boolean {
 }
 
 /**
- * Extracts normalized comparable fields `{ text, checked, category }` from a TodoItem.
+ * Extracts normalized comparable fields `{ text, checked, category, link }` from a TodoItem.
  */
 export function toOutboxFields(
-    item: Pick<TodoItem, "text" | "checked" | "category">,
+    item: Pick<TodoItem, "text" | "checked" | "category" | "link">,
 ): TodoOutboxFields {
+    const link = validateTodoLink(item.link);
     return {
         text: item.text,
         checked: Boolean(item.checked),
         category: normalizeTodoCategory(item.category),
+        ...(link ? { link } : {}),
     };
 }
 
@@ -407,7 +415,8 @@ function isPatchEmpty(patch: TodoOutboxPatch): boolean {
     return (
         patch.text === undefined &&
         patch.checked === undefined &&
-        patch.category === undefined
+        patch.category === undefined &&
+        patch.link === undefined
     );
 }
 
@@ -425,6 +434,9 @@ function diffFields(
     if (desired.category !== base.category) {
         patch.category = desired.category;
     }
+    if ((desired.link ?? "") !== (base.link ?? "")) {
+        patch.link = desired.link ?? "";
+    }
     return patch;
 }
 
@@ -439,6 +451,7 @@ function applyPatchFields(
             patch.category !== undefined
                 ? normalizeTodoCategory(patch.category)
                 : base.category,
+        link: patch.link ?? base.link,
     };
 }
 
@@ -480,6 +493,8 @@ export function applyLocalChange(
     baseItem?: TodoItem | null,
 ): TodoOutboxEntry | null {
     if (change.type === "create") {
+        const link = validateTodoLink(change.link);
+        if (link === null) return entry ?? null;
         const text = normalizeTodoText(change.text);
         const checked = Boolean(change.checked ?? false);
         const category = normalizeTodoCategory(change.category);
@@ -487,7 +502,7 @@ export function applyLocalChange(
             id: change.id,
             kind: "create",
             base: null,
-            patch: { text, checked, category },
+            patch: { text, checked, category, ...(link ? { link } : {}) },
             rev: entry ? entry.rev + 1 : 1,
             attempts: 0,
             status: entry?.status === "inflight" ? "inflight" : "pending",
@@ -549,6 +564,12 @@ export function applyLocalChange(
         return entry;
     }
 
+    if (change.patch.link !== undefined) {
+        const link = validateTodoLink(change.patch.link);
+        if (link === null) return entry ?? null;
+        change = { ...change, patch: { ...change.patch, link } };
+    }
+
     if (entry?.kind === "create") {
         const prevText = entry.patch.text ?? "";
         const prevChecked = Boolean(entry.patch.checked ?? false);
@@ -567,7 +588,10 @@ export function applyLocalChange(
                 ? normalizeTodoCategory(change.patch.category)
                 : prevCategory;
 
+        const previousLink = entry.patch.link ?? "";
+        const nextLink = change.patch.link ?? previousLink;
         if (
+            nextLink === previousLink &&
             nextText === prevText &&
             nextChecked === prevChecked &&
             nextCategory === prevCategory
@@ -584,6 +608,7 @@ export function applyLocalChange(
                 text: nextText,
                 checked: nextChecked,
                 category: nextCategory,
+                ...(nextLink ? { link: nextLink } : {}),
             },
             rev: entry.rev + 1,
             attempts: isInflight ? entry.attempts : 0,
@@ -619,12 +644,14 @@ export function applyLocalChange(
             change.patch.category !== undefined
                 ? normalizeTodoCategory(change.patch.category)
                 : current.category,
+        link: change.patch.link ?? current.link,
     };
 
     if (
         desired.text === current.text &&
         desired.checked === current.checked &&
-        desired.category === current.category
+        desired.category === current.category &&
+        (desired.link ?? "") === (current.link ?? "")
     ) {
         return entry ?? null;
     }
@@ -773,6 +800,7 @@ function buildOpFromEntry(
             text: entry.patch.text ?? "",
             checked: Boolean(entry.patch.checked ?? false),
             category: normalizeTodoCategory(entry.patch.category),
+            ...(entry.patch.link ? { link: entry.patch.link } : {}),
         };
     }
 
@@ -796,6 +824,10 @@ function buildOpFromEntry(
     }
     if (entry.patch.checked !== undefined) {
         op.checked = entry.patch.checked;
+        hasField = true;
+    }
+    if (entry.patch.link !== undefined) {
+        op.link = entry.patch.link;
         hasField = true;
     }
     if (entry.patch.category !== undefined) {
@@ -924,6 +956,7 @@ export function buildSyncBatches(
             if (op.checked !== undefined) {
                 sentFields.push("checked");
             }
+            if (op.link !== undefined) sentFields.push("link");
             if (op.category !== undefined) {
                 sentFields.push("category");
             }
@@ -1126,6 +1159,9 @@ function buildRebasedDesiredFields(
                 : sentFieldSet.has("category") && current.base !== null
                   ? current.base.category
                   : newBase.category,
+        link:
+            current.patch.link ??
+            (sentFieldSet.has("link") && current.base ? current.base.link ?? "" : newBase.link),
     };
 }
 
@@ -1152,6 +1188,8 @@ function applyTransientFailureToEntry(
                     effectivePatch.text = current.base.text;
                 } else if (field === "checked") {
                     effectivePatch.checked = current.base.checked;
+                } else if (field === "link") {
+                    effectivePatch.link = current.base.link ?? "";
                 } else if (field === "category") {
                     effectivePatch.category = current.base.category;
                 }
@@ -1391,6 +1429,7 @@ export function reconcileSyncResponse(
                         text: current.patch.text ?? newBase.text,
                         checked: Boolean(current.patch.checked ?? newBase.checked),
                         category: normalizeTodoCategory(current.patch.category),
+                        link: current.patch.link,
                     };
                     const remainingPatch = diffFields(newBase, desired);
                     if (!isPatchEmpty(remainingPatch)) {
@@ -1433,6 +1472,7 @@ export function reconcileSyncResponse(
                           checked: Boolean(
                               current.patch.checked ?? newBase.checked,
                           ),
+                          link: current.patch.link,
                           category: normalizeTodoCategory(
                               current.patch.category,
                           ),
@@ -1779,6 +1819,7 @@ export function overlayTodos(
                 entry.patch.category !== undefined
                     ? normalizeTodoCategory(entry.patch.category)
                     : baseItem.category,
+            ...(entry.patch.link !== undefined ? { link: entry.patch.link } : {}),
         });
         statusById[entry.id] = entry.status;
     }
@@ -1811,6 +1852,7 @@ export function overlayTodos(
                     text: entry.patch.text ?? "",
                     checked: Boolean(entry.patch.checked ?? false),
                     category: normalizeTodoCategory(entry.patch.category),
+                    ...(entry.patch.link ? { link: entry.patch.link } : {}),
                     createdAt,
                     updatedAt: createdAt,
                 };
@@ -1850,7 +1892,8 @@ export function overlayTodos(
                     !entry.base ||
                     entry.base.text !== newBase.text ||
                     entry.base.checked !== newBase.checked ||
-                    entry.base.category !== newBase.category;
+                    entry.base.category !== newBase.category ||
+                    (entry.base.link ?? "") !== (newBase.link ?? "");
                 if (baseChanged) {
                     const rebasedPatch = diffFields(
                         newBase,
@@ -1863,7 +1906,8 @@ export function overlayTodos(
                     const patchChanged =
                         rebasedPatch.text !== entry.patch.text ||
                         rebasedPatch.checked !== entry.patch.checked ||
-                        rebasedPatch.category !== entry.patch.category;
+                        rebasedPatch.category !== entry.patch.category ||
+                        rebasedPatch.link !== entry.patch.link;
                     const rebased: TodoOutboxEntry = {
                         id: entry.id,
                         kind: entry.kind,

@@ -265,7 +265,10 @@ export function getTodoCategories(
  */
 export function groupTodosByCategory<
     T extends { createdAt: string; checked?: boolean; category?: string },
->(items: readonly T[]): TodoCategoryGroup<T>[] {
+>(
+    items: readonly T[],
+    categoryOrder: readonly string[] = [],
+): TodoCategoryGroup<T>[] {
     if (items.length === 0) {
         return [];
     }
@@ -291,7 +294,10 @@ export function groupTodosByCategory<
     const hasCategorized = categorized.size > 0;
     const groups: TodoCategoryGroup<T>[] = [];
 
-    for (const [key, groupItems] of categorized.entries()) {
+    const namedKeys = new Set([...categoryOrder, ...categorized.keys()]);
+    for (const key of namedKeys) {
+        const groupItems = categorized.get(key);
+        if (!groupItems) continue;
         let completed = 0;
         for (const item of groupItems) {
             if (item.checked === true) {
