@@ -9,8 +9,8 @@ export const CLIENT_TODO_ID_REGEX =
 
 export const TODO_SYNC_MAX_OPS = 100;
 export const TODO_KEEPALIVE_MAX_BYTES = 64 * 1024;
-export const TODO_OUTBOX_DEBOUNCE_MS = 1_500;
-export const TODO_OUTBOX_MAX_WAIT_MS = 10_000;
+export const TODO_OUTBOX_DEBOUNCE_MS = 5_000;
+export const TODO_OUTBOX_MAX_WAIT_MS = 30_000;
 export const TODO_OUTBOX_BACKOFF_MS = [5_000, 15_000, 45_000, 120_000] as const;
 export const TODO_OUTBOX_BACKOFF_CAP_MS = 120_000;
 export const TODO_OUTBOX_BACKOFF_JITTER_RATIO = 0.2;
