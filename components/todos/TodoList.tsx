@@ -1,11 +1,20 @@
 "use client";
 
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { DndContext } from "@dnd-kit/core";
+import { createPortal } from "react-dom";
+import {
+    DndContext,
+    DragOverlay,
+    defaultDropAnimation,
+    defaultDropAnimationSideEffects,
+    type DropAnimation,
+} from "@dnd-kit/core";
+import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { isCancelledError } from "@tanstack/react-query";
 import { ChevronDown, GripVertical, Pencil } from "lucide-react";
 import { useToast } from "@/components/ui/toast";
 import { cn } from "@/lib/utils";
+import { useMediaQuery } from "@/src/hooks/useMediaQuery";
 import { useOnlineStatus } from "@/src/hooks/useOnlineStatus";
 import { useTodoCategoryOrder } from "@/src/hooks/useTodoCategoryOrder";
 import { useTodoView } from "@/src/hooks/useTodoView";
@@ -39,7 +48,7 @@ import {
     type TodoSyncAnnouncementState,
     type TodoSyncStatusResult,
 } from "@/src/utils/todoSyncStatus";
-import { TodoAddRow } from "./TodoAddRow";
+import { TodoAddDrawer } from "./TodoAddDrawer";
 import { TodoExportButton } from "./TodoExportButton";
 import { TodoRefreshButton } from "./TodoRefreshButton";
 import { TodoRow, type TodoRowEditUpdates } from "./TodoRow";
@@ -54,6 +63,16 @@ import {
     TodoReadOnlyBanner,
 } from "./TodoStates";
 
+const categoryDropAnimation: DropAnimation = {
+    duration: 180,
+    easing: "ease-out",
+    keyframes(args) {
+        const [from, to] = defaultDropAnimation.keyframes(args);
+        return [{ ...from, scale: "1.025" }, { ...to, scale: "1" }];
+    },
+    sideEffects: defaultDropAnimationSideEffects({ styles: { active: { opacity: "0" } } }),
+};
+
 function TodoCategoryDragGroup({
     category,
     disabled,
@@ -65,7 +84,7 @@ function TodoCategoryDragGroup({
 }) {
     const drag = useTodoCategoryDragGroup(category, disabled);
     return (
-        <div ref={drag.setGroupRef} className="border-t border-border first:border-t-0">
+        <div style={drag.style} className="border-t border-border first:border-t-0 motion-reduce:[transition:none]!">
             {children(drag)}
         </div>
     );
@@ -171,14 +190,21 @@ function TodoListCard({
         () => new Set(),
     );
 
+    const [openGroup, setOpenGroup] = useState<string | null>(null);
+    const [draggedCategory, setDraggedCategory] = useState<string | null>(null);
+
     const activeRowActionRef = useRef<ActiveRowAction>(null);
-    const addInputRef = useRef<HTMLInputElement>(null);
+    const addButtonRef = useRef<HTMLButtonElement>(null);
     const textButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
     const deleteButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 
     const groups = useMemo(
         () => groupTodosByCategory(sortedTodos, categoryOrder),
         [sortedTodos, categoryOrder],
+    );
+    const isGroupCollapsed = useCallback(
+        (key: string) => canEdit ? draggedCategory !== null || openGroup !== key : collapsedGroups.has(key),
+        [canEdit, collapsedGroups, draggedCategory, openGroup],
     );
     const showGroupHeaders = groups.some((group) => group.showHeader);
     const existingCategories = useMemo(
@@ -247,13 +273,13 @@ function TodoListCard({
         if (pendingFocus.target !== "add" && !target) {
             return;
         }
-        const focusTarget = target ?? addInputRef.current;
+        const focusTarget = target ?? addButtonRef.current;
         focusTarget?.focus();
         if (target) {
             target.scrollIntoView({ block: "nearest" });
         }
         setPendingFocus(null);
-    }, [pendingFocus, sortedTodos, collapsedGroups, showGroupHeaders]);
+    }, [pendingFocus, sortedTodos, isGroupCollapsed, showGroupHeaders]);
 
     const setTextButtonRef = useCallback(
         (id: string, node: HTMLButtonElement | null) => {
@@ -278,30 +304,15 @@ function TodoListCard({
     );
 
     const expandGroup = useCallback((groupKey: string) => {
-        setCollapsedGroups((current) => {
-            if (!current.has(groupKey)) {
-                return current;
-            }
-            const next = new Set(current);
-            next.delete(groupKey);
-            return next;
-        });
+        setOpenGroup(groupKey);
     }, []);
 
     const handleToggleGroup = useCallback(
         (groupKey: string) => {
-            const willCollapse = !collapsedGroups.has(groupKey);
-            if (willCollapse && activeRowActionRef.current) {
-                const activeId = activeRowActionRef.current.id;
-                const activeItem = sortedTodos.find(
-                    (candidate) => candidate.id === activeId,
-                );
-                if (
-                    activeItem &&
-                    normalizeTodoCategory(activeItem.category) === groupKey
-                ) {
-                    updateActiveRowAction(null);
-                }
+            if (canEdit) {
+                updateActiveRowAction(null);
+                setOpenGroup((current) => current === groupKey ? null : groupKey);
+                return;
             }
             setCollapsedGroups((current) => {
                 const next = new Set(current);
@@ -313,7 +324,7 @@ function TodoListCard({
                 return next;
             });
         },
-        [collapsedGroups, sortedTodos, updateActiveRowAction],
+        [canEdit, updateActiveRowAction],
     );
 
     useEffect(() => {
@@ -339,11 +350,24 @@ function TodoListCard({
     const [renaming, setRenaming] = useState(false);
     const namedKeys = groups.map((group) => group.key).filter(Boolean);
     const fullOrder = appendTodoCategories(categoryOrder, namedKeys);
-    const drag = useTodoCategoryDrag((from, to) => {
-        if (!renaming && !rename) {
-            saveCategoryOrder(moveTodoCategory(fullOrder, from, to, namedKeys));
-        }
+    const collapseForReorder = () => {
+        setOpenGroup(null);
+        updateActiveRowAction(null);
+        setPendingFocus(null);
+    };
+    const moveCategory = (from: string, to: string) => {
+        collapseForReorder();
+        saveCategoryOrder(moveTodoCategory(fullOrder, from, to, namedKeys));
+    };
+    const drag = useTodoCategoryDrag(moveCategory, (category) => {
+        collapseForReorder();
+        setDraggedCategory(category);
+    }, () => {
+        setOpenGroup(null);
+        setDraggedCategory(null);
     });
+    const overlayGroup = groups.find((group) => group.key === draggedCategory);
+    const reduceMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
 
     useEffect(() => {
         if (rename && !renaming && !groups.some((group) => group.key === rename.from)) {
@@ -438,13 +462,9 @@ function TodoListCard({
                 return null;
             }
             await onUpdate(id, updates);
-            const savedCategory =
-                updates.category !== undefined
-                    ? normalizeTodoCategory(updates.category)
-                    : undefined;
-            if (savedCategory !== undefined) {
-                expandGroup(savedCategory);
-            }
+            const item = sortedTodos.find((candidate) => candidate.id === id);
+            const savedCategory = normalizeTodoCategory(updates.category ?? item?.category);
+            expandGroup(savedCategory);
             const restoreFocus = canRestoreFocusFor(id);
             updateActiveRowAction((current) =>
                 current?.id === id && current.mode === "edit" ? null : current,
@@ -453,14 +473,12 @@ function TodoListCard({
                 setPendingFocus({
                     target: "text",
                     id,
-                    ...(savedCategory !== undefined
-                        ? { expectedCategory: savedCategory }
-                        : {}),
+                    expectedCategory: savedCategory,
                 });
             }
             return null;
         },
-        [canEdit, expandGroup, onUpdate, updateActiveRowAction],
+        [canEdit, expandGroup, onUpdate, sortedTodos, updateActiveRowAction],
     );
 
     const handleStartDelete = useCallback(
@@ -491,7 +509,7 @@ function TodoListCard({
                 return;
             }
             const visibleItems = groups.flatMap((group) =>
-                showGroupHeaders && collapsedGroups.has(group.key)
+                showGroupHeaders && isGroupCollapsed(group.key)
                     ? []
                     : group.items,
             );
@@ -525,7 +543,7 @@ function TodoListCard({
         },
         [
             canEdit,
-            collapsedGroups,
+            isGroupCollapsed,
             groups,
             onRemove,
             showGroupHeaders,
@@ -589,15 +607,7 @@ function TodoListCard({
 
             {hasData ? (
                 <>
-                    {canEdit ? (
-                        <TodoAddRow
-                            existingCategories={existingCategories}
-                            inputRef={addInputRef}
-                            onAdd={handleAdd}
-                        />
-                    ) : (
-                        renderedReadOnlyTopAction
-                    )}
+                    {renderedReadOnlyTopAction}
 
                     {sortedTodos.length === 0 ? (
                         <TodoEmptyState
@@ -608,9 +618,9 @@ function TodoListCard({
                         <>
                             {showGroupHeaders ? (
                                 <DndContext {...drag}>
-                                    <div>
+                                    <SortableContext items={canEdit ? namedKeys : []} strategy={verticalListSortingStrategy}>
                                         {groups.map((group, groupIndex) => {
-                                            const isCollapsed = collapsedGroups.has(
+                                            const isCollapsed = isGroupCollapsed(
                                                 group.key,
                                             );
                                             const panelId = `${groupIdPrefix}-group-${groupIndex}`;
@@ -631,9 +641,10 @@ function TodoListCard({
                                                     {(drag) => (
                                                         <>
                                                             <div
+                                                                ref={drag.setGroupRef}
                                                                 className={cn(
                                                                     "flex items-start bg-background/75",
-                                                                    drag.isDragging && "opacity-60",
+                                                                    drag.isDragging && "bg-primary/10 ring-1 ring-inset ring-primary/50 [&>*]:opacity-0",
                                                                     drag.isDropTarget && "ring-2 ring-inset ring-primary",
                                                                 )}
                                                             >
@@ -713,7 +724,7 @@ function TodoListCard({
                                                                                     event.preventDefault();
                                                                                     const index = namedKeys.indexOf(group.key);
                                                                                     const to = namedKeys[index + (event.key === "ArrowUp" ? -1 : 1)];
-                                                                                    if (to) saveCategoryOrder(moveTodoCategory(fullOrder, group.key, to, namedKeys));
+                                                                                    if (to && !drag.dragInProgress) moveCategory(group.key, to);
                                                                                 }}
                                                                             >
                                                                                 <GripVertical aria-hidden="true" className="size-4" />
@@ -758,7 +769,27 @@ function TodoListCard({
                                                 </TodoCategoryDragGroup>
                                             );
                                         })}
-                                    </div>
+                                    </SortableContext>
+                                    {canEdit && typeof document !== "undefined" && createPortal(
+                                        <DragOverlay className="pointer-events-none motion-safe:scale-[1.025]" zIndex={35} dropAnimation={reduceMotion ? null : categoryDropAnimation}>
+                                            {overlayGroup && (
+                                                <div aria-hidden="true" className="flex min-h-11 items-start rounded-lg border border-primary/45 bg-surface text-text-main shadow-lg">
+                                                    <div className="flex min-w-0 flex-1 items-center justify-between gap-2 px-3.5 py-2.5">
+                                                        <div className="flex min-w-0 items-center gap-2">
+                                                            <ChevronDown className="size-4 shrink-0 -rotate-90" />
+                                                            <span className="wrap-anywhere text-[13px] leading-[18px] font-bold">{overlayGroup.label}</span>
+                                                        </div>
+                                                        <span className="shrink-0 text-xs font-semibold tabular-nums">{overlayGroup.completed}/{overlayGroup.total}</span>
+                                                    </div>
+                                                    <span className="grid size-11 shrink-0 place-items-center"><Pencil className="size-4" /></span>
+                                                    <span className="grid size-11 shrink-0 place-items-center rounded-lg bg-primary/15 motion-safe:animate-[todo-grip-pulse_300ms_ease-out_1]">
+                                                        <GripVertical className="size-4" />
+                                                    </span>
+                                                </div>
+                                            )}
+                                        </DragOverlay>,
+                                        document.body,
+                                    )}
                                 </DndContext>
                             ) : (
                                 <ul className="divide-y divide-border/75">
@@ -804,6 +835,14 @@ function TodoListCard({
                     onRetry={onRetry}
                 />
             ) : null}
+            {canEdit && hasData && (
+                <TodoAddDrawer
+                    triggerRef={addButtonRef}
+                    dragging={draggedCategory !== null}
+                    existingCategories={existingCategories}
+                    onAdd={handleAdd}
+                />
+            )}
         </div>
     );
 }
@@ -1089,7 +1128,7 @@ export function TodoList({
     return (
         <section
             aria-labelledby="todos-heading"
-            className="flex min-w-0 flex-col gap-2.5"
+            className={cn("flex min-w-0 flex-col gap-2.5", canEdit && hasData && "pb-20")}
         >
             <div className="flex items-center justify-between gap-2 min-[360px]:gap-3">
                 <div className="min-w-0 flex-1">
