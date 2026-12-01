@@ -1232,33 +1232,33 @@ test("overlayTodos overlays patches/creates/deletes on refetch-replaced base and
     assert.equal(prefixOrdered.items[0].createdAt, new Date(1732780001000).toISOString());
 });
 
-test("nextFlushDelay enforces 1500ms debounce and 10000ms maxWait", () => {
-    assert.equal(TODO_OUTBOX_DEBOUNCE_MS, 1_500);
-    assert.equal(TODO_OUTBOX_MAX_WAIT_MS, 10_000);
+test("nextFlushDelay enforces 5000ms debounce and 30000ms maxWait", () => {
+    assert.equal(TODO_OUTBOX_DEBOUNCE_MS, 5_000);
+    assert.equal(TODO_OUTBOX_MAX_WAIT_MS, 30_000);
 
-    // Single change -> 1500ms
+    // Single change -> 5000ms
     assert.equal(
         nextFlushDelay({ now: 1_000, firstChangeAt: 1_000, lastChangeAt: 1_000 }),
-        1_500,
+        5_000,
     );
-    // Elapsed 500ms since last change -> 1000ms left
+    // Elapsed 500ms since last change -> 4500ms left
     assert.equal(
         nextFlushDelay({ now: 1_500, firstChangeAt: 1_000, lastChangeAt: 1_000 }),
-        1_000,
+        4_500,
     );
-    // Continuous edits: last change at 9s after first -> capped by 10s maxWait (1000ms left)
+    // Continuous edits: last change at 29s after first -> capped by 30s maxWait (1000ms left)
     assert.equal(
-        nextFlushDelay({ now: 10_000, firstChangeAt: 1_000, lastChangeAt: 10_000 }),
+        nextFlushDelay({ now: 30_000, firstChangeAt: 1_000, lastChangeAt: 30_000 }),
         1_000,
     );
     // At maxWait boundary -> 0ms (flush immediately)
     assert.equal(
-        nextFlushDelay({ now: 11_000, firstChangeAt: 1_000, lastChangeAt: 11_000 }),
+        nextFlushDelay({ now: 31_000, firstChangeAt: 1_000, lastChangeAt: 31_000 }),
         0,
     );
     // Past both deadlines -> clamped at 0ms
     assert.equal(
-        nextFlushDelay({ now: 20_000, firstChangeAt: 1_000, lastChangeAt: 12_000 }),
+        nextFlushDelay({ now: 40_000, firstChangeAt: 1_000, lastChangeAt: 32_000 }),
         0,
     );
 });

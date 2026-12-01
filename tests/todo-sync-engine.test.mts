@@ -382,8 +382,8 @@ test("10 changes in one debounce window produce exactly 1 sync request and leave
     assert.equal(h.getBase()?.every((item) => item.checked === false), true);
     assert.equal(h.engine.getSnapshot().unsyncedCount, 10);
 
-    // Advance past 1.5s idle debounce
-    await h.clock.advanceBy(1_500);
+    // Advance past 5s idle debounce
+    await h.clock.advanceBy(5_000);
 
     assert.equal(h.calls.length, 1);
     assert.equal(h.calls[0].ops.length, 10);
@@ -433,15 +433,15 @@ test("create + delete before sync cancels out with 0 requests and 0 pending time
     assert.equal(h.clock.pendingTimerCount, 0);
 });
 
-test("maxWait (10s) forces a send under continuous edits every 1s", async () => {
+test("maxWait (30s) forces a send under continuous edits every 1s", async () => {
     const item = makeTodo({ text: "草稿 0" });
     const h = createHarness({ initialBase: [item] });
     await h.engine.init();
 
-    // Edit every 1000ms (always less than 1500ms debounce).
-    for (let step = 1; step <= 10; step += 1) {
+    // Edit every 1000ms (always less than 5000ms debounce).
+    for (let step = 1; step <= 30; step += 1) {
         await h.engine.update(item.id, { text: `草稿 ${step}` });
-        if (step < 10) {
+        if (step < 30) {
             await h.clock.advanceBy(1_000);
             assert.equal(
                 h.calls.length,
@@ -451,13 +451,13 @@ test("maxWait (10s) forces a send under continuous edits every 1s", async () => 
         }
     }
 
-    // At t = 9000ms, next change schedules 1000ms remaining until maxWait (10000ms).
+    // At t = 29000ms, next change schedules 1000ms remaining until maxWait (30000ms).
     await h.clock.advanceBy(1_000);
     assert.equal(h.calls.length, 1);
     assert.equal(h.calls[0].ops[0].type, "update");
     assert.equal(
         (h.calls[0].ops[0] as { text?: string }).text,
-        "草稿 10",
+        "草稿 30",
     );
     assert.equal(h.engine.getSnapshot().entries.length, 0);
     assert.equal(h.clock.pendingTimerCount, 0);
@@ -482,7 +482,7 @@ test("transient failure backs off (5/15/45s) with the SAME opId and client id, f
     await h.engine.init();
 
     const created = await h.engine.create("防曬乳", "行李");
-    await h.clock.advanceBy(1_500);
+    await h.clock.advanceBy(5_000);
 
     // Attempt 1 failed -> pending with 5s backoff
     assert.equal(h.calls.length, 1);
@@ -542,7 +542,7 @@ test("lost response (server applied then transport throws TIMEOUT) resends with 
     await h.engine.init();
 
     const created = await h.engine.create("護照影本", "證件");
-    await h.clock.advanceBy(1_500);
+    await h.clock.advanceBy(5_000);
 
     assert.equal(h.calls.length, 1);
     assert.equal(h.server.getItems().length, 1); // server saved it
@@ -584,7 +584,7 @@ test("in-flight edit (rev) keeps the newer change for the next batch and converg
 
     // Edit v1 and trigger debounce so v1 is in-flight.
     await h.engine.update(item.id, { text: "v1" });
-    await h.clock.advanceBy(1_500);
+    await h.clock.advanceBy(5_000);
     assert.equal(h.calls.length, 1);
     assert.equal(h.engine.getSnapshot().inflight, true);
     assert.equal(h.engine.getSnapshot().statusById[item.id], "inflight");
@@ -608,7 +608,7 @@ test("in-flight edit (rev) keeps the newer change for the next batch and converg
     assert.equal(overlaid.items[0].text, "v2");
 
     // Next debounce sends v2 with a fresh opId -> base converges to v2, outbox clears.
-    await h.clock.advanceBy(1_500);
+    await h.clock.advanceBy(5_000);
     assert.equal(h.calls.length, 2);
     assert.notEqual(h.calls[1].ops[0].opId, h.calls[0].ops[0].opId);
     assert.equal((h.calls[1].ops[0] as { text?: string }).text, "v2");
@@ -647,7 +647,7 @@ test("per-op forbidden/invalid become failed (with discard) and not_found become
     await h.engine.update("todo-a", { checked: true });
     await h.engine.update("todo-b", { text: "bad" });
     await h.engine.update("todo-c", { checked: true });
-    await h.clock.advanceBy(1_500);
+    await h.clock.advanceBy(5_000);
 
     const snap = h.engine.getSnapshot();
     assert.equal(snap.statusById["todo-a"], "failed");
@@ -688,7 +688,7 @@ test("401 enters authExpired state without burning attempts or scheduling retrie
     await h.engine.init();
 
     await h.engine.create("行動電源", "行李");
-    await h.clock.advanceBy(1_500);
+    await h.clock.advanceBy(5_000);
 
     const authSnap = h.engine.getSnapshot();
     assert.equal(authSnap.authExpired, true);
@@ -804,7 +804,7 @@ test("copy createMany of 150 items sends 2 requests (100 + 50) in order", async 
         );
     }
 
-    await h.clock.advanceBy(1_500);
+    await h.clock.advanceBy(5_000);
     assert.equal(h.calls.length, 2);
     assert.equal(h.calls[0].ops.length, 100);
     assert.equal(h.calls[1].ops.length, 50);
@@ -1099,7 +1099,7 @@ test("scope isolation and sign-out plumbing: other owners cleared and never sent
         sheetId: SHEET_A,
         ownerEmail: USER_BO,
     }))!;
-    await clock.advanceBy(10_000);
+    await clock.advanceBy(30_000);
 
     assert.equal(sentCalls.length, 0);
     assert.equal(engineB.getUnsyncedCount(), 0);
@@ -1125,7 +1125,7 @@ test("scope isolation and sign-out plumbing: other owners cleared and never sent
         sheetId: SHEET_B,
         ownerEmail: USER_BO,
     }))!;
-    await clock.advanceBy(10_000);
+    await clock.advanceBy(30_000);
 
     assert.equal(sentCalls.length, 0);
     assert.equal(engineBSheetB.getUnsyncedCount(), 0);
@@ -1494,7 +1494,7 @@ test("flushKeepalive skips persistence after dispose or rev change and preserves
         assert.deepEqual(snapAfterCommit.entries[0].patch, { checked: false });
 
         // Next debounce converges server and base back to checked:false.
-        await h.clock.advanceBy(1_500);
+        await h.clock.advanceBy(5_000);
         assert.equal(h.server.getItems()[0].checked, false);
         assert.equal(h.getBase()?.[0].checked, false);
         assert.equal(h.engine.getSnapshot().entries.length, 0);
@@ -1712,7 +1712,7 @@ test("commitBatchResponse records lastSavedAt from client clock rather than serv
     await h.engine.init();
 
     await h.engine.create("時鐘偏移測試 1", "行前");
-    await h.clock.advanceBy(1_500);
+    await h.clock.advanceBy(5_000);
     assert.equal(h.engine.getSnapshot().lastSavedAt, clock.nowMs);
     assert.equal(
         (await h.store.loadScope({ sheetId: SHEET_A, ownerEmail: USER_AN })).meta
@@ -1723,7 +1723,7 @@ test("commitBatchResponse records lastSavedAt from client clock rather than serv
     // Server 1h ahead of client -> still uses client clock.
     serverSyncedAt = new Date(clock.nowMs + 3_600_000).toISOString();
     await h.engine.create("時鐘偏移測試 2", "行前");
-    await h.clock.advanceBy(1_500);
+    await h.clock.advanceBy(5_000);
     assert.equal(h.engine.getSnapshot().lastSavedAt, clock.nowMs);
 });
 
@@ -1741,7 +1741,7 @@ test("flushNow and retry preserve failed and authExpired state when offline", as
     await hFailed.engine.init();
 
     await hFailed.engine.update(item.id, { checked: true });
-    await hFailed.clock.advanceBy(1_500);
+    await hFailed.clock.advanceBy(5_000);
     assert.equal(hFailed.calls.length, 1);
     assert.equal(hFailed.engine.getSnapshot().entries[0].status, "failed");
     assert.equal(
@@ -1784,7 +1784,7 @@ test("flushNow and retry preserve failed and authExpired state when offline", as
     await hAuth.engine.init();
 
     const created = await hAuth.engine.create("驗證過期項目", "證件");
-    await hAuth.clock.advanceBy(1_500);
+    await hAuth.clock.advanceBy(5_000);
     assert.equal(hAuth.engine.getSnapshot().authExpired, true);
 
     hAuth.setOnline(false);
@@ -1823,7 +1823,7 @@ test("transient timeout after an in-flight revert sends an explicit patch back t
     await h.engine.init();
 
     await h.engine.update(item.id, { checked: true });
-    await h.clock.advanceBy(1_500);
+    await h.clock.advanceBy(5_000);
     assert.equal(h.calls.length, 1);
     assert.equal(h.server.getItems()[0].checked, true);
 
