@@ -50,11 +50,11 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
                     {children}
                 </main>
 
-                <div className="relative z-30">
+                <div className="relative">
                     <ToastViewport />
                     <nav
                         aria-label="主要導覽"
-                        className="border-t border-border bg-surface pt-1 pb-[calc(0.25rem+env(safe-area-inset-bottom,0px))] transition-colors"
+                        className="relative z-30 border-t border-border bg-surface pt-1 pb-[calc(0.25rem+env(safe-area-inset-bottom,0px))] transition-colors"
                     >
                         <div className="mx-auto grid max-w-2xl grid-cols-4 gap-1 px-4">
                             {navigation.map(({ href, label, Icon }) => {

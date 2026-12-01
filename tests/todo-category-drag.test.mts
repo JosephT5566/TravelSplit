@@ -138,3 +138,12 @@ test("category drag waits for activation and saves and applies the completed ord
         await act(async () => root.unmount());
     }
 });
+
+import { offsetPointerForCollapse } from "../components/todos/useTodoCategoryDrag.ts";
+
+test("offsetPointerForCollapse maps a post-collapse finger back onto the jumped header", () => {
+    assert.equal(offsetPointerForCollapse(null, 160), null);
+    assert.deepEqual(offsetPointerForCollapse({ x: 20, y: 226 }, 0), { x: 20, y: 226 });
+    // Header jumped from 204 to 44 (offset 160); finger still at 226 should hit y=66.
+    assert.deepEqual(offsetPointerForCollapse({ x: 20, y: 226 }, 160), { x: 20, y: 66 });
+});

@@ -25,6 +25,7 @@ interface TodoAddRowProps {
     isSubmitting?: boolean;
     existingCategories: readonly string[];
     inputRef: React.RefObject<HTMLInputElement>;
+    onDraftChange: (dirty: boolean) => void;
     onAdd: (text: string, category: string, link: string) => Promise<boolean>;
 }
 
@@ -45,6 +46,7 @@ export function TodoAddRow({
     existingCategories,
     inputRef,
     onAdd,
+    onDraftChange,
 }: TodoAddRowProps) {
     const [draft, setDraft] = useState("");
     const [selectedCategory, setSelectedCategory] = useState("");
@@ -58,12 +60,15 @@ export function TodoAddRow({
     // A blur with no related target (mobile taps do not focus buttons) never clears it.
     const [isEngaged, setIsEngaged] = useState(false);
 
+    useEffect(() => {
+        onDraftChange(draft !== "" || linkDraft !== "");
+    }, [draft, linkDraft, onDraftChange]);
+
     const formRef = useRef<HTMLFormElement>(null);
     const categoryRegionRef = useRef<HTMLDivElement | null>(null);
     const submittingRef = useRef(false);
     const shouldRefocusRef = useRef(false);
     const shouldFocusCategoryInputRef = useRef(false);
-    const newCategoryToggleRef = useRef<HTMLButtonElement>(null);
     const categoryInputRef = useRef<HTMLInputElement>(null);
 
     const categoryRegionId = useId();
@@ -287,13 +292,6 @@ export function TodoAddRow({
             handleApplyCategoryDraft();
             return;
         }
-        if (event.key === "Escape") {
-            event.preventDefault();
-            setCategoryDraft("");
-            setCategoryError(null);
-            setIsNewCategoryOpen(false);
-            newCategoryToggleRef.current?.focus();
-        }
     };
 
     const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
@@ -379,9 +377,9 @@ export function TodoAddRow({
             }}
             onPointerDown={() => setIsEngaged(true)}
             onKeyDown={handleFormKeyDown}
-            className="border-b border-border bg-background/55 p-2.5 min-[360px]:p-3"
+            className="flex min-h-0 flex-col gap-1 p-3"
         >
-            <div className="flex items-center gap-2">
+            <div className="flex shrink-0 items-center gap-2">
                 <input
                     ref={inputRef}
                     type="text"
@@ -436,6 +434,7 @@ export function TodoAddRow({
                 </button>
             </div>
 
+            <div className="-mx-1 min-h-0 overflow-y-auto overscroll-contain px-1" data-vaul-no-drag>
             <div
                 ref={setCategoryRegionNode}
                 id={categoryRegionId}
@@ -535,7 +534,6 @@ export function TodoAddRow({
                         })}
 
                         <button
-                            ref={newCategoryToggleRef}
                             type="button"
                             disabled={isInputDisabled}
                             aria-expanded={isNewCategoryVisible}
@@ -813,6 +811,7 @@ export function TodoAddRow({
                     </span>
                 </div>
             )}
+            </div>
         </form>
     );
 }

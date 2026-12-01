@@ -230,3 +230,16 @@
         font-stretch: condensed;
     }
 }
+
+@keyframes todo-grip-pulse {
+    0%, 100% { scale: 1; }
+    45% { scale: 1.22; }
+}
+
+/* Keep notifications clear of the add sheet and its keyboard. */
+body:has([data-slot="todo-add-drawer"][data-state="open"]) [data-todo-toast-viewport] {
+    position: fixed;
+    top: calc(1rem + env(safe-area-inset-top, 0px));
+    bottom: auto;
+    z-index: 60;
+}
