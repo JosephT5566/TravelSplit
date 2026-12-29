@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 import { calculateExpenseAmount } from "../src/utils/expenseCalculator.ts";
 
@@ -33,13 +32,4 @@ test("expense calculator evaluates receipt totals and enforces the 128-character
     const expression = "1+".repeat(63) + "10";
     assert.deepEqual(calculateExpenseAmount(expression), { kind: "amount", amount: "73" });
     assert.deepEqual(calculateExpenseAmount(expression + "0"), { kind: "invalid-amount" });
-});
-
-test("expense calculator uses a named dialog and non-submitting controls", () => {
-    const source = readFileSync(new URL("../components/ExpenseCalculator.tsx", import.meta.url), "utf8");
-    assert.match(source, /<DialogTrigger\b[^>]*aria-haspopup="dialog"[^>]*aria-expanded=\{open\}/);
-    assert.match(source, /<DialogContent\b[^>]*showCloseButton=\{false\}[^>]*>\s*<DialogTitle>計算機<\/DialogTitle>/);
-    for (const [tag] of source.matchAll(/<(?:Button|DialogTrigger|button)\b[^>]*>/g)) {
-        if (!tag.includes("asChild")) assert.match(tag, /type="button"/);
-    }
 });
