@@ -25,3 +25,11 @@ test("expense calculator rejects results that cannot be applied", () => {
     assert.deepEqual(calculateExpenseAmount("1÷300"), { kind: "invalid-amount" });
     assert.deepEqual(calculateExpenseAmount("1e+308×9"), { kind: "invalid-amount" });
 });
+
+test("expense calculator evaluates receipt totals and enforces the 128-character limit", () => {
+    assert.deepEqual(calculateExpenseAmount("450+120"), { kind: "amount", amount: "570" });
+    assert.deepEqual(calculateExpenseAmount("10÷3"), { kind: "amount", amount: "3.33" });
+    const expression = "1+".repeat(63) + "10";
+    assert.deepEqual(calculateExpenseAmount(expression), { kind: "amount", amount: "73" });
+    assert.deepEqual(calculateExpenseAmount(expression + "0"), { kind: "invalid-amount" });
+});
