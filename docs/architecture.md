@@ -86,7 +86,7 @@ Expenses and config should always resolve through the selected sheet unless a sp
 
 ## Expense Entry
 
-The total field supports direct entry and a collapsible inline calculator. Calculator input stays local to the expense draft. Applying a result updates the original-currency amount and split preview through the same form state as direct entry.
+The add and edit forms open a centered calculator dialog over the expense dialog. Each opening starts from the current total. Cancel, Escape, or a backdrop click discards the expression and leaves the form open. Applying a result updates the original-currency amount and split preview through the same form state as direct entry.
 
 The add-expense form models the payer and the split separately. Single-person splits follow the payer until the user chooses a specific traveler. The equal and specified splits retain their inputs while the user switches modes within a draft. Only the active mode supplies the preview and the `payload.calculation` for `POST /add`. An optional `備註` textarea follows the split fields and is sent as `payload.note` (an empty string clears it on edit).
 

@@ -1,5 +1,6 @@
-import { useId, useRef, useState } from "react";
+import { useState } from "react";
 import { Calculator, Delete } from "lucide-react";
+import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import {
     calculateExpenseAmount,
@@ -40,8 +41,6 @@ export function ExpenseCalculator({
     onApply: (amount: string) => void;
 }) {
     const [expression, setExpression] = useState<string | null>(null);
-    const triggerRef = useRef<HTMLButtonElement>(null);
-    const panelId = useId();
     const open = expression !== null;
     const calculation = calculateExpenseAmount(expression ?? "");
     const result: typeof calculation | { kind: "out-of-range" } =
@@ -49,92 +48,76 @@ export function ExpenseCalculator({
             ? { kind: "out-of-range" }
             : calculation;
 
-    const close = () => {
-        setExpression(null);
-        triggerRef.current?.focus();
-    };
-
     return (
-        <div className="mt-2">
-            <Button asChild variant="ghost" className="min-h-11 text-text-muted">
-                <button
-                    ref={triggerRef}
-                    type="button"
-                    aria-expanded={open}
-                    aria-controls={panelId}
-                    onClick={() => {
-                        if (open) close();
-                        else {
-                            setExpression(amount);
-                            triggerRef.current?.focus();
-                        }
-                    }}
-                >
+        <Dialog open={open} onOpenChange={(nextOpen) => setExpression(nextOpen ? amount : null)}>
+            <Button asChild variant="ghost" className="mt-2 min-h-11 text-text-muted">
+                <DialogTrigger type="button" aria-haspopup="dialog" aria-expanded={open}>
                     <Calculator aria-hidden="true" />
                     計算機
-                </button>
+                </DialogTrigger>
             </Button>
-            <div id={panelId} hidden={!open}>
-                {open && (
-                    <div className="space-y-2 border-t border-border pt-2">
-                        <div className="flex items-center gap-2">
-                            <div className="min-w-0 flex-1 text-right tabular-nums">
-                                <div className="break-all text-sm text-text-muted">
-                                    <span className="sr-only">算式</span>
-                                    {expression}
-                                </div>
-                                <div aria-live="polite" aria-atomic="true" className="break-all font-medium">
-                                    {result.kind === "amount" ? (
-                                        <><span className="sr-only">結果 </span>{result.amount}</>
-                                    ) : (
-                                        <span className="text-sm text-text-muted">{messages[result.kind]}</span>
-                                    )}
-                                </div>
-                            </div>
-                            <Button type="button" variant="ghost" className="min-h-11" onClick={() => setExpression("")}>
-                                清除
-                            </Button>
+            <DialogContent
+                showCloseButton={false}
+                aria-describedby={undefined}
+                className="max-h-[calc(100dvh-2rem)] grid-cols-1 gap-3 overflow-y-auto bg-surface shadow-2xl"
+            >
+                <DialogTitle>計算機</DialogTitle>
+                <div className="flex items-center gap-2 rounded-xl bg-background p-2">
+                    <div className="min-w-0 flex-1 text-right tabular-nums">
+                        <div className="break-all text-sm text-text-muted">
+                            <span className="sr-only">算式</span>
+                            {expression}
                         </div>
-                        <div className="grid grid-cols-4 gap-1">
-                            {keys.map((key) => (
-                                <Button
-                                    key={key}
-                                    type="button"
-                                    variant={keyLabels[key] && key !== "." ? "secondary" : "outline"}
-                                    className="min-h-11 min-w-0 px-0 text-base tabular-nums"
-                                    aria-label={keyLabels[key]}
-                                    onClick={() => setExpression((current) => {
-                                        if (current === null) return null;
-                                        if (key === "backspace") return current.slice(0, -1);
-                                        return current.length < MAX_CALCULATOR_EXPRESSION_LENGTH
-                                            ? current + key
-                                            : current;
-                                    })}
-                                >
-                                    {key === "backspace" ? <Delete aria-hidden="true" /> : key}
-                                </Button>
-                            ))}
-                        </div>
-                        <div className="flex justify-end gap-2">
-                            <Button type="button" variant="outline" className="min-h-11" onClick={close}>
-                                取消
-                            </Button>
-                            <Button
-                                type="button"
-                                className="min-h-11 text-primary-fg"
-                                disabled={result.kind !== "amount"}
-                                onClick={() => {
-                                    if (result.kind !== "amount") return;
-                                    onApply(result.amount);
-                                    close();
-                                }}
-                            >
-                                套用金額
-                            </Button>
+                        <div aria-live="polite" aria-atomic="true" className="break-all text-2xl font-bold">
+                            {result.kind === "amount" ? (
+                                <><span className="sr-only">結果 </span>{result.amount}</>
+                            ) : (
+                                <span className="text-sm text-text-muted">{messages[result.kind]}</span>
+                            )}
                         </div>
                     </div>
-                )}
-            </div>
-        </div>
+                    <Button type="button" variant="ghost" className="min-h-11" onClick={() => setExpression("")}>
+                        清除
+                    </Button>
+                </div>
+                <div className="grid grid-cols-4 gap-2">
+                    {keys.map((key) => (
+                        <Button
+                            key={key}
+                            type="button"
+                            variant={keyLabels[key] && key !== "." ? "secondary" : "outline"}
+                            className="min-h-12 min-w-0 px-0 text-lg tabular-nums"
+                            aria-label={keyLabels[key]}
+                            onClick={() => setExpression((current) => {
+                                if (current === null) return null;
+                                if (key === "backspace") return current.slice(0, -1);
+                                return current.length < MAX_CALCULATOR_EXPRESSION_LENGTH
+                                    ? current + key
+                                    : current;
+                            })}
+                        >
+                            {key === "backspace" ? <Delete aria-hidden="true" /> : key}
+                        </Button>
+                    ))}
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                    <Button type="button" variant="outline" className="min-h-11" onClick={() => setExpression(null)}>
+                        取消
+                    </Button>
+                    <Button
+                        type="button"
+                        className="col-span-2 min-h-11 text-primary-fg"
+                        disabled={result.kind !== "amount"}
+                        onClick={() => {
+                            if (result.kind !== "amount") return;
+                            onApply(result.amount);
+                            setExpression(null);
+                        }}
+                    >
+                        套用金額
+                    </Button>
+                </div>
+            </DialogContent>
+        </Dialog>
     );
 }
